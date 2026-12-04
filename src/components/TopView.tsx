@@ -20,9 +20,14 @@ const ARROW_HEAD_PX = 5;
 
 export interface TopViewProps {
   shapes: TopViewShapes;
+  /**
+   * 台座に印刷する絵柄の画像 URL（data URL）。shapes.artwork があるときだけ描く。
+   * 絵柄の透明部分からは下の footprint の塗りが見える。
+   */
+  artworkHref?: string | null;
 }
 
-export function TopView({ shapes }: TopViewProps) {
+export function TopView({ shapes, artworkHref }: TopViewProps) {
   const { t } = useTranslation();
   const { viewBox, slot, centroid, worst } = shapes;
 
@@ -62,6 +67,17 @@ export function TopView({ shapes }: TopViewProps) {
           stroke="rgb(22, 163, 74)"
           strokeWidth={stroke}
         />
+        {/* 台座の絵柄（台座ローカル座標の実寸矩形）。PNG の下方向 = 前で、上面図の「前が下」と一致する。 */}
+        {shapes.artwork && artworkHref && (
+          <image
+            href={artworkHref}
+            x={shapes.artwork.x}
+            y={shapes.artwork.y}
+            width={shapes.artwork.width}
+            height={shapes.artwork.height}
+            preserveAspectRatio="none"
+          />
+        )}
         {/* 台座に切るスリット。幅 = 差込口幅、奥行方向の開口 = 板厚。 */}
         <rect
           x={slot.x}

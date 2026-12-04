@@ -18,15 +18,22 @@
 // 持たない（レイヤ分離の維持）。
 
 import {
+  createBaseCutlineMemo,
+  type BaseCutlineMemo,
+  type BaseImageAnalysis,
+} from '@/analysis/baseCutline';
+import {
   analyzeImage,
   createCutlineMemo,
   runAnalysis,
   type AnalysisOutcome,
+  type BaseShapeInput,
   type CutlineMemo,
   type ImageAnalysis,
 } from '@/analysis/pipeline';
 import { toUnexpectedError } from '@/model/errors';
-import type { AnalysisError, AnalysisParameters, BaseShapeSource } from '@/model/types';
+import type { AnalysisError, AnalysisParameters, BaseShapeRef } from '@/model/types';
+import { extractAlphaPlane } from '@/utils/image';
 
 /** メインスレッド → Worker：第 1 相（画像解析）要求。RGBA バッファは転送で渡す。 */
 export interface AnalyzeImageRequest {
@@ -49,13 +56,27 @@ export interface RunAnalysisRequest {
   imageId: number;
   params: AnalysisParameters;
   /**
-   * 台座形状ソース（任意形状のときだけ使う）。正規化済みの折れ線（数百〜千頂点）なので
-   * 構造化クローンでも軽く、パラメータと同じく要求ごとに送る（Worker 側でキャッシュしない）。
+   * 台座形状ソースの参照（任意形状のときだけ使う）。SVG は正規化済みの折れ線（数百〜千頂点）を
+   * 要求ごとに送り、PNG（絵柄）は setBaseImage で先に送った画素を id で参照する。
    */
-  baseShapeSource: BaseShapeSource | null;
+  baseShape: BaseShapeRef | null;
 }
 
-export type AnalysisWorkerRequest = AnalyzeImageRequest | RunAnalysisRequest;
+/**
+ * メインスレッド → Worker：台座の絵柄（任意形状 PNG）の画素。RGBA バッファは転送で渡す。
+ * 応答は返さない：メッセージは送信順に処理されるため、後続の runAnalysis は必ずキャッシュ済みの
+ * 状態で処理される。
+ */
+export interface SetBaseImageRequest {
+  type: 'setBaseImage';
+  /** BaseShapePngSource.imageId。runAnalysis の baseShape.imageId と照合する。 */
+  baseImageId: number;
+  buffer: ArrayBuffer;
+  width: number;
+  height: number;
+}
+
+export type AnalysisWorkerRequest = AnalyzeImageRequest | RunAnalysisRequest | SetBaseImageRequest;
 
 /**
  * Worker → メインスレッド：第 1 相の完了通知。
@@ -100,6 +121,44 @@ interface CachedAnalysis {
 }
 let cache: CachedAnalysis | null = null;
 
+/** 直近に受け取った台座 PNG の α プレーンと、台座カットラインのメモ。 */
+interface CachedBaseImage {
+  imageId: number;
+  analysis: BaseImageAnalysis;
+  memo: BaseCutlineMemo;
+}
+let baseCache: CachedBaseImage | null = null;
+
+/** 台座 PNG を受け取り、α プレーンだけを抜き出してキャッシュする（RGBA は捨てる）。 */
+function handleSetBaseImage(request: SetBaseImageRequest): void {
+  const { baseImageId, buffer, width, height } = request;
+  try {
+    const imageData = new ImageData(new Uint8ClampedArray(buffer), width, height);
+    baseCache = {
+      imageId: baseImageId,
+      analysis: { alpha: extractAlphaPlane(imageData), width, height },
+      memo: createBaseCutlineMemo(),
+    };
+  } catch {
+    // 失敗時はキャッシュを空にする。runAnalysis 側で台座形状が利用できないエラーになる。
+    baseCache = null;
+  }
+}
+
+/** 台座形状の参照を解析側の入力へ解決する。PNG がキャッシュに無ければ null（台座形状不可）。 */
+function resolveBaseShape(ref: BaseShapeRef | null): BaseShapeInput | null {
+  if (!ref) {
+    return null;
+  }
+  if (ref.kind === 'svg') {
+    return ref;
+  }
+  if (!baseCache || baseCache.imageId !== ref.imageId) {
+    return null;
+  }
+  return { kind: 'png', image: baseCache.analysis, memo: baseCache.memo };
+}
+
 /** 第 1 相要求：α プレーンを抽出してキャッシュし、完了を通知する。 */
 function handleAnalyzeImage(request: AnalyzeImageRequest): void {
   const { requestId, imageId, buffer, width, height } = request;
@@ -128,7 +187,7 @@ function handleAnalyzeImage(request: AnalyzeImageRequest): void {
 
 /** 第 2 相要求：キャッシュ済みの第 1 相結果とパラメータから解析結果一式を返す。 */
 function handleRunAnalysis(request: RunAnalysisRequest): void {
-  const { requestId, imageId, params, baseShapeSource } = request;
+  const { requestId, imageId, params, baseShape } = request;
 
   let outcome: AnalysisOutcome;
   if (!cache || cache.imageId !== imageId) {
@@ -140,12 +199,7 @@ function handleRunAnalysis(request: RunAnalysisRequest): void {
     };
   } else {
     try {
-      outcome = runAnalysis(
-        cache.analysis,
-        params,
-        baseShapeSource,
-        cache.cutlineMemo,
-      );
+      outcome = runAnalysis(cache.analysis, params, resolveBaseShape(baseShape), cache.cutlineMemo);
     } catch (cause) {
       // 型付き結果で表せない予期しない失敗。UI へ表示可能なエラーとして返す。
       outcome = { ok: false, error: toUnexpectedError(cause) };
@@ -158,9 +212,15 @@ function handleRunAnalysis(request: RunAnalysisRequest): void {
 
 ctx.onmessage = (event: MessageEvent<AnalysisWorkerRequest>) => {
   const request = event.data;
-  if (request.type === 'analyzeImage') {
-    handleAnalyzeImage(request);
-  } else {
-    handleRunAnalysis(request);
+  switch (request.type) {
+    case 'analyzeImage':
+      handleAnalyzeImage(request);
+      break;
+    case 'setBaseImage':
+      handleSetBaseImage(request);
+      break;
+    case 'runAnalysis':
+      handleRunAnalysis(request);
+      break;
   }
 };

@@ -41,7 +41,8 @@ export const en = {
   'leftPanel.plateLift': 'Plate lift',
   'leftPanel.keychainHoleDiameter': 'Keychain hole diameter',
   'leftPanel.keychainHolePadding': 'Keychain hole padding from top (0 = minimum)',
-  'leftPanel.keychainHoleOffsetX': 'Keychain hole horizontal offset (positive = right / negative = left)',
+  'leftPanel.keychainHoleOffsetX':
+    'Keychain hole horizontal offset (positive = right / negative = left)',
   'leftPanel.doubleSidedAcrylic': 'Double-sided acrylic',
   'leftPanel.loadBackImage': 'Load back image',
   'leftPanel.backImageNotLoaded': 'No back image loaded',
@@ -50,6 +51,11 @@ export const en = {
   'leftPanel.loadBaseShapeSource': 'Load PNG / SVG',
   'leftPanel.baseShapeNotLoaded':
     'Not loaded (the base cannot be calculated until a source is loaded)',
+  'leftPanel.baseShapeSourceHintSvg':
+    'The SVG path is scaled to base width × base depth to form the outline.',
+  'leftPanel.basePrintArtwork': 'Print the artwork on the base',
+  'leftPanel.baseArtworkCutline': 'Base cut line',
+  'leftPanel.baseWidthArtwork': 'Base width (depth follows the artwork aspect ratio)',
   'leftPanel.baseWidth': 'Base width',
   'leftPanel.baseWidthEllipse': 'Base width (left-right diameter)',
   'leftPanel.baseDepth': 'Base depth',
@@ -80,6 +86,7 @@ export const en = {
   'result.baseShape': 'Base shape',
   'result.baseWidth': 'Base width',
   'result.baseDepth': 'Base depth',
+  'result.baseArtworkDpi': 'Base artwork resolution',
   'result.tippingAngleLeft': 'Tipping angle (left)',
   'result.tippingAngleRight': 'Tipping angle (right)',
   'result.tippingAngleFront': 'Tipping angle (front)',
@@ -166,9 +173,11 @@ export const en = {
   'errors.baseShapeUnsupported': 'Unsupported file. Please select PNG or SVG for the base shape.',
   'errors.baseShapeDecodeFailed': 'Failed to load the file. Please check that it is not corrupted.',
   'errors.baseShapeEmptyPng':
-    'Could not extract a base shape outline. Please select a PNG with an opaque (α>127) region.',
+    'No opaque region was found in the base artwork. Lower the base alpha threshold, or select a PNG with an opaque region.',
   'errors.baseShapeEmptySvg':
     'Could not extract a base shape outline. Please select an SVG containing a closed path (or rect / circle / ellipse / polygon).',
+  'errors.baseScaleFailed':
+    'The base width is too small. For a custom (PNG) base, the base width is the full width of the artwork plus the left and right cut line margins. Specify a value larger than twice the base cut line margin.',
   'errors.baseShapeFailed':
     'Base shape is unavailable. If using a custom shape, load a base shape source (PNG / SVG) and check the dimensions.',
   'errors.unexpectedError':

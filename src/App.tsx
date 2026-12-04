@@ -160,6 +160,10 @@ function App() {
     }
     return image ? computeMmPerPixel(parameters, image.height) : null;
   }, [result, image, parameters]);
+  // 台座の絵柄（任意形状 PNG）。描くかどうかは解析結果の footprint.artwork が決める
+  // （「台座に絵柄を印刷する」が OFF・任意形状以外では存在しない）。
+  const baseArtwork = state.baseShapeSource?.kind === 'png' ? state.baseShapeSource.bitmap : null;
+
   // SVG は線データのみが既定。絵柄が要るときだけ画像を埋め込む（ファイルは重くなる）。
   const [embedImageInSvg, setEmbedImageInSvg] = useState(false);
   // .ai は PDF 生成と画像の PNG 化を伴い、大きな画像では体感できる時間がかかる。
@@ -171,9 +175,16 @@ function App() {
       return;
     }
     try {
+      // 台座の絵柄は解析結果に配置があるときだけ埋め込む（無ければ data URL 化しない）。
+      const withBaseImage = baseArtwork && result.base?.footprint.artwork;
       const svg = generateSvg(
         result,
-        embedImageInSvg ? { imageHref: bitmapToPngDataUrl(image.bitmap) } : {},
+        embedImageInSvg
+          ? {
+              imageHref: bitmapToPngDataUrl(image.bitmap),
+              ...(withBaseImage ? { baseImageHref: bitmapToPngDataUrl(baseArtwork) } : {}),
+            }
+          : {},
       );
       downloadBlob(
         new Blob([svg], { type: 'image/svg+xml' }),
@@ -183,7 +194,7 @@ function App() {
       // エクスポート失敗でアプリを落とさず、エラー表示へ畳む（SPEC のエラーハンドリング）。
       actions.failAnalysis(toUnexpectedError(cause));
     }
-  }, [result, image, embedImageInSvg, actions]);
+  }, [result, image, baseArtwork, embedImageInSvg, actions]);
 
   // .ai は絵柄画像を必ず含む「絵柄付きアウトライン」。実体は PDF 互換のドキュメントで、
   // pdf-lib を dynamic import するため生成が非同期になる。
@@ -194,7 +205,15 @@ function App() {
     setExporting(true);
     void (async () => {
       try {
-        const bytes = await generateAi(result, { bytes: await bitmapToPngBytes(image.bitmap) });
+        const basePng =
+          baseArtwork && result.base?.footprint.artwork
+            ? { bytes: await bitmapToPngBytes(baseArtwork) }
+            : undefined;
+        const bytes = await generateAi(
+          result,
+          { bytes: await bitmapToPngBytes(image.bitmap) },
+          basePng,
+        );
         downloadBlob(
           // .ai の中身は PDF なので MIME も PDF とする（保存名の拡張子が .ai であることが本質）。
           new Blob([bytes as BlobPart], { type: 'application/pdf' }),
@@ -206,7 +225,7 @@ function App() {
         setExporting(false);
       }
     })();
-  }, [result, image, actions]);
+  }, [result, image, baseArtwork, actions]);
 
   // 2D 広告用モックアップ：前面図を商品写真風に仕上げた透過 PNG。
   const handleExportMockup2d = useCallback(() => {
@@ -237,6 +256,7 @@ function App() {
           parameters.thicknessMm,
           parameters.showBackPlate,
           state.backImage,
+          baseArtwork,
         );
         downloadDataUrl(dataUrl, exportMockupFileName(image.fileName, 'mockup3d'));
       } catch (cause) {
@@ -252,6 +272,7 @@ function App() {
     parameters.thicknessMm,
     parameters.showBackPlate,
     state.backImage,
+    baseArtwork,
     actions,
   ]);
 
@@ -314,6 +335,7 @@ function App() {
             designMode={parameters.designMode}
             thicknessMm={parameters.thicknessMm}
             backImage={state.backImage}
+            baseArtwork={baseArtwork}
             status={state.status}
             error={state.error}
             onImageFile={handleImageFile}

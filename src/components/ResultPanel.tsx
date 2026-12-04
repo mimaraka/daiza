@@ -115,6 +115,8 @@ function buildRows(
     },
     { label: t('result.baseWidth'), value: num(result?.base?.widthMm, 'mm') },
     { label: t('result.baseDepth'), value: num(result?.base?.depthMm, 'mm') },
+    // 台座の絵柄（任意形状 PNG）があるときだけ、その実効解像度を出す（印刷に耐えるかの目安）。
+    ...baseArtworkRows(result, t, num),
     {
       label: t('result.tippingAngleLeft'),
       value: num(result?.stability?.tippingAngleLeftDeg, '°'),
@@ -133,9 +135,31 @@ function buildRows(
     },
     {
       label: t('result.tippingAngleMin'),
-      value: result && result.stability
-        ? `${result.stability.tippingAngleMinDeg.toFixed(1)} ° / ${formatAzimuth(result.stability.worstAzimuthDeg)}`
-        : PLACEHOLDER,
+      value:
+        result && result.stability
+          ? `${result.stability.tippingAngleMinDeg.toFixed(1)} ° / ${formatAzimuth(result.stability.worstAzimuthDeg)}`
+          : PLACEHOLDER,
+    },
+  ];
+}
+
+/** 台座の絵柄の解像度行（絵柄が無ければ空）。フィギュアと同じ推奨解像度で警告する。 */
+function baseArtworkRows(
+  result: AnalysisResult | null,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
+  num: (value: number | undefined, unit: string, digits?: number) => string,
+): ResultRow[] {
+  const artwork = result?.base?.footprint.artwork;
+  if (!artwork) {
+    return [];
+  }
+  return [
+    {
+      label: t('result.baseArtworkDpi'),
+      value: num(artwork.dpi, 'dpi', 0),
+      ...(artwork.dpi < RECOMMENDED_DPI
+        ? { warning: t('result.dpiWarning', { dpi: RECOMMENDED_DPI }) }
+        : {}),
     },
   ];
 }

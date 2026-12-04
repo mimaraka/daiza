@@ -1,39 +1,31 @@
-// 台座形状ソース（任意形状）の読み込み：PNG シルエット / SVG パス → 正規化済みの閉じた折れ線。
+// 台座形状ソース（任意形状）の読み込み：SVG パス → 正規化済みの閉じた折れ線、PNG → 台座の絵柄。
 //
-// SPEC「台座形状ソース（任意形状）」に対応する。imageLoader と同じく「入力の受け口」であり、
-// ブラウザ API（createImageBitmap / Canvas / SVG DOM）に依存する。解析側（analysis/footprint）は
-// ここが返した正規化折れ線だけを見るため、ファイル形式の違いは本モジュールで吸収される。
+// SPEC「台座形状ソース（任意形状）」「台座の絵柄」に対応する。imageLoader と同じく「入力の受け口」
+// であり、ブラウザ API（createImageBitmap / Canvas / SVG DOM）に依存する。
+//
+// PNG は形ではなく**絵柄**として扱う：外形はフィギュアと同じカットライン手順を台座用パラメータで
+// 解析のたびに起こす（analysis/baseCutline）ため、ここでは輪郭を抽出せず、解析用 RGBA を
+// pixelStore へ預けて描画用ビットマップを返すだけにする。
 //
 // プライバシー要件（SPEC）：読み込みはブラウザ内で完結し、外部へ送信しない。
 // 失敗は例外で投げず、型付きの AnalysisError（baseShapeFailed）として返す。
 //
-// 出力（BaseShapeSource.outline）は bbox 正規化した閉じた折れ線（x・y とも ±0.5）。y は
-// PNG / SVG の下方向 +Y をそのまま採り、上面図の「前（手前）が正」に対応させる。実寸・単位は
-// 使わない（台座幅 × 台座奥行へ非等方スケールして footprint にする）。
+// SVG の出力（outline）は bbox 正規化した閉じた折れ線（x・y とも ±0.5）。y は SVG の下方向 +Y を
+// そのまま採り、上面図の「前（手前）が正」に対応させる。実寸・単位は使わない（台座幅 × 台座奥行へ
+// 非等方スケールして footprint にする）。PNG も同じく下方向を前とみなす。
 
 import polygonClipping, { type Ring } from 'polygon-clipping';
 
-import { extractContours, smoothContour } from '@/analysis/contour';
-import type { AnalysisError, BaseShapeSource, Point } from '@/model/types';
-import { simplifyPolyline } from '@/utils/geometry';
-
-/**
- * PNG シルエットの二値化しきい値（α > 127）。
- *
- * 絵柄用の「アルファ閾値」パラメータは適用しない：シルエットのアンチエイリアス縁は不透明度 50% を
- * 境界に取るのが知覚的に正しく、絵柄（どこまでをアクリルとみなすか）とは判定の目的が異なるため
- * （SPEC「PNG シルエット」）。
- */
-const SILHOUETTE_ALPHA_CUTOFF = 127;
-
-/**
- * シルエット輪郭の平滑化強度（Chaikin 反復回数）と間引き許容誤差(px)。
- *
- * 画素段差を消すための「軽い平滑化」（SPEC）。SPEC に強度の指定はなく、調整可能な定数として扱う
- * （見た目の好みで変えてよい）。曲線補完は footprint 化のときに utils/curve が掛ける。
- */
-const SILHOUETTE_SMOOTHING = 2;
-const SILHOUETTE_SIMPLIFY_EPSILON_PX = 1;
+import { depositBasePixels } from '@/model/pixelStore';
+import type {
+  AnalysisError,
+  AnalysisErrorKind,
+  BaseShapePngSource,
+  BaseShapeSource,
+  BaseShapeSvgSource,
+  Point,
+} from '@/model/types';
+import { hasVisiblePixels, MIN_ALPHA_THRESHOLD } from '@/utils/image';
 
 /**
  * SVG パスをサンプリングする分割数の目安。
@@ -66,8 +58,6 @@ const SVG_SHAPES: Record<string, readonly string[]> = {
 export type BaseShapeSourceResult =
   { ok: true; source: BaseShapeSource } | { ok: false; error: AnalysisError };
 
-import type { AnalysisErrorKind } from '@/model/types';
-
 type BaseShapeErrorKind = Extract<
   AnalysisErrorKind,
   | 'baseShapeFailed'
@@ -82,9 +72,9 @@ function fail(kind: BaseShapeErrorKind): BaseShapeSourceResult {
 }
 
 /**
- * 台座形状ソースのファイル（PNG / SVG）を読み込み、正規化済みの外形を返す。
- * 拡張子・MIME で経路を分け、いずれも最大面積の閉じた外形 1 本だけを採る（穴は無視する。
- * 穴あき台座は将来拡張）。
+ * 台座形状ソースのファイル（PNG / SVG）を読み込む。
+ * 拡張子・MIME で経路を分ける。SVG は最大面積の閉じた外形 1 本だけを採る（穴は無視する。
+ * 穴あき台座は将来拡張）。PNG は絵柄として画素を預ける。
  */
 export async function loadBaseShapeSource(file: File): Promise<BaseShapeSourceResult> {
   const name = file.name.toLowerCase();
@@ -97,12 +87,16 @@ export async function loadBaseShapeSource(file: File): Promise<BaseShapeSourceRe
   return fail('baseShapeUnsupported');
 }
 
+/** 台座 PNG の読み込みごとに単調増加する id（フィギュア画像とは独立に採番する）。 */
+let nextBaseImageId = 0;
+
 /**
- * PNG シルエットから外形を取り出す。
+ * PNG を台座の絵柄として読み込む。
  *
- * 固定しきい値 α > 127 で二値化し、既存の輪郭追跡（analysis/contour）で全パーツの輪郭を抽出、
- * **最大面積のパーツ**だけを採用する（小さな飛び地・ごみ画素を無視できる）。画素段差は軽い
- * 平滑化で均す。パーツ内部の穴は輪郭追跡が外輪郭しか返さないため自然に無視される。
+ * 外形（カットライン）はアルファ閾値・余白などの台座用パラメータに依存するため、ここでは作らない
+ * （analysis/baseCutline が解析のたびに作る）。ここで弾くのは α が全画素 0 の完全透明 PNG
+ * だけで、しきい値を上げた結果として不透明領域が消えるケースは解析側がエラーにする。
+ * 解析用 RGBA は React を経由させず pixelStore へ預け、描画用ビットマップは保持する（close しない）。
  */
 async function loadPngSource(file: File): Promise<BaseShapeSourceResult> {
   let bitmap: ImageBitmap;
@@ -112,53 +106,46 @@ async function loadPngSource(file: File): Promise<BaseShapeSourceResult> {
     return fail('baseShapeDecodeFailed');
   }
 
-  try {
-    const { width, height } = bitmap;
-    if (width === 0 || height === 0) {
-      return fail('baseShapeDecodeFailed');
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      return fail('baseShapeDecodeFailed');
-    }
-    ctx.drawImage(bitmap, 0, 0);
-
-    let imageData: ImageData;
-    try {
-      imageData = ctx.getImageData(0, 0, width, height);
-    } catch {
-      return fail('baseShapeDecodeFailed');
-    }
-
-    const mask = new Uint8Array(width * height);
-    const { data } = imageData;
-    for (let p = 0; p < mask.length; p++) {
-      mask[p] = (data[p * 4 + 3] ?? 0) > SILHOUETTE_ALPHA_CUTOFF ? 1 : 0;
-    }
-
-    const contours = extractContours(mask, width, height);
-    const largest = largestByArea(contours);
-    if (!largest) {
-      return fail('baseShapeEmptyPng');
-    }
-
-    // 画素段差を消す：間引き → 平滑化 → 再間引き（平滑化は頂点を倍増させるため）。
-    const simplified = simplifyPolyline(largest, SILHOUETTE_SIMPLIFY_EPSILON_PX);
-    const smoothed = simplifyPolyline(
-      smoothContour(simplified, SILHOUETTE_SMOOTHING),
-      SILHOUETTE_SIMPLIFY_EPSILON_PX,
-    );
-
-    const source = normalizeOutline(smoothed, 'png', file.name);
-    return source ? { ok: true, source } : fail('baseShapeEmptyPng');
-  } finally {
-    // 台座形状は折れ線として保持するので、ビットマップはここで解放してよい。
+  const { width, height } = bitmap;
+  const discard = (kind: BaseShapeErrorKind): BaseShapeSourceResult => {
     bitmap.close();
+    return fail(kind);
+  };
+  if (width === 0 || height === 0) {
+    return discard('baseShapeDecodeFailed');
   }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return discard('baseShapeDecodeFailed');
+  }
+  ctx.drawImage(bitmap, 0, 0);
+
+  let imageData: ImageData;
+  try {
+    imageData = ctx.getImageData(0, 0, width, height);
+  } catch {
+    return discard('baseShapeDecodeFailed');
+  }
+
+  if (!hasVisiblePixels(imageData, MIN_ALPHA_THRESHOLD)) {
+    return discard('baseShapeEmptyPng');
+  }
+
+  const imageId = nextBaseImageId++;
+  depositBasePixels(imageId, imageData);
+  const source: BaseShapePngSource = {
+    kind: 'png',
+    fileName: file.name,
+    imageId,
+    bitmap,
+    width,
+    height,
+  };
+  return { ok: true, source };
 }
 
 /**
@@ -231,7 +218,7 @@ async function loadSvgSource(file: File): Promise<BaseShapeSourceResult> {
     return fail('baseShapeEmptySvg');
   }
 
-  const source = normalizeOutline(removeSelfIntersections(best), 'svg', file.name);
+  const source = normalizeOutline(removeSelfIntersections(best), file.name);
   return source ? { ok: true, source } : fail('baseShapeEmptySvg');
 }
 
@@ -241,7 +228,7 @@ async function loadSvgSource(file: File): Promise<BaseShapeSourceResult> {
  * SVG のパスは 8 の字のように自らと交差し得る。そのまま footprint にすると内包検査（交差数判定）が
  * 破綻するため、polygon-clipping で単純多角形へ正規化する。連続する重複点は union が退化リングと
  * して誤処理する原因になるので事前に落とす。union が破綻した場合は入力をそのまま返す（後段の
- * 面積検査で弾ける）。PNG 由来の輪郭は Moore 追跡が構造的に自己交差しないため通さない。
+ * 面積検査で弾ける）。
  */
 function removeSelfIntersections(outline: readonly Point[]): Point[] {
   const points: Point[] = [];
@@ -341,7 +328,7 @@ function sampleGeometry(element: SVGGeometryElement): Point[][] {
   });
 }
 
-/** 閉じた頂点列の符号なし面積（shoelace）。最大パーツの選択に使う。 */
+/** 閉じた頂点列の符号なし面積（shoelace）。最大サブパスの選択に使う。 */
 function polygonArea(points: readonly Point[]): number {
   let area2 = 0;
   for (let i = 0; i < points.length; i++) {
@@ -353,32 +340,13 @@ function polygonArea(points: readonly Point[]): number {
   return Math.abs(area2) / 2;
 }
 
-/** 輪郭群から面積最大のものを選ぶ（3 頂点未満の退化輪郭は無視する）。 */
-function largestByArea(contours: readonly Point[][]): Point[] | null {
-  let best: Point[] | null = null;
-  let bestArea = 0;
-  for (const contour of contours) {
-    if (contour.length < 3) continue;
-    const area = polygonArea(contour);
-    if (area > bestArea) {
-      bestArea = area;
-      best = contour;
-    }
-  }
-  return best;
-}
-
 /**
  * 外形をバウンディングボックスで正規化する（±0.5、bbox 中心が原点）。
  *
  * 元ファイルの実寸・単位は使わない（SPEC）。アスペクト比だけは保持し、読み込み時に台座奥行を
  * 自動設定するのに使う。面積 0（線分に潰れた輪郭）は台座として使えないため null。
  */
-function normalizeOutline(
-  outline: readonly Point[],
-  kind: BaseShapeSource['kind'],
-  fileName: string,
-): BaseShapeSource | null {
+function normalizeOutline(outline: readonly Point[], fileName: string): BaseShapeSvgSource | null {
   if (outline.length < 3) {
     return null;
   }
@@ -406,7 +374,7 @@ function normalizeOutline(
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   return {
-    kind,
+    kind: 'svg',
     fileName,
     outline: outline.map((p) => ({ x: (p.x - cx) / width, y: (p.y - cy) / height })),
     aspectRatio: width / height,

@@ -19,11 +19,13 @@
 //
 // React には依存しない純粋ロジック。失敗（寸法不正・ソース未読込）は例外ではなく null で返す。
 
+import { computeDpi } from '@/analysis/scale';
 import type {
   AnalysisParameters,
   BaseShape,
-  BaseShapeSource,
+  Contour,
   Footprint,
+  FootprintArtwork,
   Point,
 } from '@/model/types';
 import {
@@ -46,6 +48,27 @@ const FLATTEN_TOLERANCE_MM = 0.05;
  * 半径方向の誤差は 0.03% 未満（φ50mm の台座で 8μm 未満）で、加工精度に対して十分。
  */
 const KAPPA = 0.5522847498307936;
+
+/**
+ * 任意形状の footprint の素材。
+ *
+ *   outline … SVG 由来の正規化済み折れ線（±0.5）。台座幅 × 台座奥行へ非等方スケールする。
+ *   artwork … PNG（絵柄）から analysis/baseCutline が起こしたカットライン（PNG のピクセル座標、
+ *             下方向 = 前）とそのスケール。絵柄を歪めないよう一様スケールで mm へ換算する。
+ */
+export type FootprintSource =
+  | { kind: 'outline'; outline: readonly Point[] }
+  | {
+      kind: 'artwork';
+      contour: Contour;
+      mmPerPixel: number;
+      imageWidthPx: number;
+      imageHeightPx: number;
+      /** 絵柄を印刷するか。false なら外形だけを作り、footprint に絵柄の配置を添えない。 */
+      printArtwork: boolean;
+      /** 外形の不透明判定に使ったしきい値（白版の切り抜きに引き継ぐ）。 */
+      alphaThreshold: number;
+    };
 
 /** 円弧・楕円弧の 4 分割ベジェ。中心 c、半径 (rx, ry) の閉曲線を返す。 */
 function ellipseCurve(rx: number, ry: number, center: Point = { x: 0, y: 0 }): ClosedCurve {
@@ -170,7 +193,11 @@ function boundsOf(
  * 「実際に切り出される形の外接寸法」を返すこの測り方が結果表示（台座幅・奥行）として正しい。
  * 原点を bbox 中心へ揃えることで、スリット（原点基準）と配置規則が形状によらず一定になる。
  */
-function finalizeFootprint(shape: BaseShape, curve: ClosedCurve): Footprint | null {
+function finalizeFootprint(
+  shape: BaseShape,
+  curve: ClosedCurve,
+  artwork?: FootprintArtwork,
+): Footprint | null {
   const flat = flattenClosedCurve(curve, FLATTEN_TOLERANCE_MM);
   const bounds = boundsOf(flat);
   if (!bounds || flat.length < 3) {
@@ -189,7 +216,7 @@ function finalizeFootprint(shape: BaseShape, curve: ClosedCurve): Footprint | nu
   const shift = (p: Point): Point => ({ x: p.x - cx, y: p.y - cy });
   const polyline = centered ? flat : flat.map(shift);
 
-  return {
+  const footprint: Footprint = {
     shape,
     curve: centered ? curve : mapCurve(curve, shift),
     polyline,
@@ -197,6 +224,14 @@ function finalizeFootprint(shape: BaseShape, curve: ClosedCurve): Footprint | nu
     widthMm,
     depthMm,
   };
+  if (artwork) {
+    // 絵柄も外形と同じ平行移動でローカル座標へ移す（外形と絵柄の位置関係を保つ）。
+    footprint.artwork = {
+      ...artwork,
+      rect: { ...artwork.rect, x: artwork.rect.x - cx, y: artwork.rect.y - cy },
+    };
+  }
+  return footprint;
 }
 
 /**
@@ -208,7 +243,7 @@ function finalizeFootprint(shape: BaseShape, curve: ClosedCurve): Footprint | nu
  */
 export function buildFootprint(
   params: AnalysisParameters,
-  source: BaseShapeSource | null,
+  source: FootprintSource | null,
 ): Footprint | null {
   const {
     baseShape,
@@ -268,21 +303,56 @@ export function buildFootprint(
 
     case 'custom': {
       // ソース未読込は「台座形状が利用できない」。UI でファイルを読み込ませる。
-      if (!source || source.outline.length < 3) return null;
-      if (!validSize(baseWidthMm) || !validSize(baseDepthMm)) return null;
-      // 正規化済み折れ線（±0.5）を台座幅 × 台座奥行へ非等方スケールし、曲線補完でパス化する
-      // （SPEC「内部表現」）。丸め量は辺長比なのでスケール不変。
-      const scaled = source.outline.map((p) => ({
-        x: p.x * baseWidthMm,
-        y: p.y * baseDepthMm,
-      }));
-      const curve = closedRoundedCorners(scaled);
-      return curve && finalizeFootprint('custom', curve);
+      if (!source) return null;
+      return source.kind === 'outline'
+        ? outlineFootprint(source.outline, baseWidthMm, baseDepthMm)
+        : artworkFootprint(source);
     }
 
     default:
       return assertNever(baseShape);
   }
+}
+
+/**
+ * SVG 由来の正規化済み折れ線（±0.5）を台座幅 × 台座奥行へ非等方スケールし、曲線補完でパス化する
+ * （SPEC「内部表現」）。丸め量は辺長比なのでスケール不変。
+ */
+function outlineFootprint(
+  outline: readonly Point[],
+  widthMm: number,
+  depthMm: number,
+): Footprint | null {
+  if (outline.length < 3) return null;
+  if (!(Number.isFinite(widthMm) && widthMm > 0) || !(Number.isFinite(depthMm) && depthMm > 0)) {
+    return null;
+  }
+  const scaled = outline.map((p) => ({ x: p.x * widthMm, y: p.y * depthMm }));
+  const curve = closedRoundedCorners(scaled);
+  return curve && finalizeFootprint('custom', curve);
+}
+
+/**
+ * PNG（絵柄）のカットラインを一様スケールで mm へ換算し、曲線補完でパス化する。
+ *
+ * 絵柄の配置（画像全体の矩形）も同じ換算で求めて footprint に添える。PNG のピクセル座標は
+ * 左上原点・下方向 +Y で、上面図の「前が正」とそのまま一致するため、軸の反転は要らない。
+ */
+function artworkFootprint(source: Extract<FootprintSource, { kind: 'artwork' }>): Footprint | null {
+  const { contour, mmPerPixel, imageWidthPx, imageHeightPx, printArtwork, alphaThreshold } = source;
+  if (contour.length < 3 || !(Number.isFinite(mmPerPixel) && mmPerPixel > 0)) return null;
+  const scaled = contour.map((p) => ({ x: p.x * mmPerPixel, y: p.y * mmPerPixel }));
+  const curve = closedRoundedCorners(scaled);
+  if (!curve) return null;
+  // 絵柄の有無は footprint.artwork の有無で表す。描画・エクスポートはこれだけを見ればよい。
+  const artwork: FootprintArtwork | undefined = printArtwork
+    ? {
+        rect: { x: 0, y: 0, width: imageWidthPx * mmPerPixel, height: imageHeightPx * mmPerPixel },
+        dpi: computeDpi(mmPerPixel),
+        alphaThreshold,
+      }
+    : undefined;
+  return finalizeFootprint('custom', curve, artwork);
 }
 
 /** switch の網羅性を型レベルで保証するためのヘルパー（形状追加時に型エラーで気づける）。 */

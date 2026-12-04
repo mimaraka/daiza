@@ -50,6 +50,10 @@ export const ja: Record<TranslationKey, string> = {
   'leftPanel.baseShapeSource': '台座形状ソース',
   'leftPanel.loadBaseShapeSource': 'PNG / SVG を読み込む',
   'leftPanel.baseShapeNotLoaded': '未読込（読み込むまで台座を計算できません）',
+  'leftPanel.baseShapeSourceHintSvg': 'SVG のパスを台座幅 × 台座奥行へ合わせて外形にします。',
+  'leftPanel.basePrintArtwork': '台座に絵柄を印刷する',
+  'leftPanel.baseArtworkCutline': '台座のカットライン',
+  'leftPanel.baseWidthArtwork': '台座幅（奥行は絵柄の縦横比で決定）',
   'leftPanel.baseWidth': '台座幅',
   'leftPanel.baseWidthEllipse': '台座幅（左右径）',
   'leftPanel.baseDepth': '台座奥行',
@@ -80,6 +84,7 @@ export const ja: Record<TranslationKey, string> = {
   'result.baseShape': '台座形状',
   'result.baseWidth': '台座幅',
   'result.baseDepth': '台座奥行',
+  'result.baseArtworkDpi': '台座絵柄の解像度',
   'result.tippingAngleLeft': '転倒角（左）',
   'result.tippingAngleRight': '転倒角（右）',
   'result.tippingAngleFront': '転倒角（前）',
@@ -168,9 +173,11 @@ export const ja: Record<TranslationKey, string> = {
   'errors.baseShapeDecodeFailed':
     'ファイルを読み込めませんでした。壊れていないか確認してください。',
   'errors.baseShapeEmptyPng':
-    '台座形状の輪郭を抽出できませんでした。不透明（α>127）な領域を持つ PNG を選択してください。',
+    '台座の絵柄に不透明な領域が見つかりません。台座のアルファ閾値を下げるか、不透明な領域を持つ PNG を選択してください。',
   'errors.baseShapeEmptySvg':
     '台座形状の輪郭を抽出できませんでした。閉じたパス（または rect / circle / ellipse / polygon）を含む SVG を選択してください。',
+  'errors.baseScaleFailed':
+    '台座幅が小さすぎます。任意形状（PNG）の台座幅は「絵柄＋左右のカットライン余白」の全幅です。台座のカットライン余白×2 より大きい値を指定してください。',
   'errors.baseShapeFailed':
     '台座形状が利用できません。任意形状を選んでいる場合は台座形状ソース（PNG / SVG）を読み込んでください。台座の寸法（幅・奥行・直径）が正しいかも確認してください。',
   'errors.unexpectedError':

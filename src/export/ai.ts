@@ -76,12 +76,17 @@ function fmtPt(value: number): string {
 }
 
 /**
- * 解析結果と絵柄 PNG から、Illustrator で開ける PDF（=.ai）のバイト列を生成する。
+ * 解析結果と絵柄 PNG（＋任意で台座の絵柄 PNG）から、Illustrator で開ける PDF（=.ai）の
+ * バイト列を生成する。
  *
  * 出力はページ 1 枚。ページサイズは viewBox（余白込みの外接矩形）の実寸そのままなので、
  * Illustrator 上でもアートボードが mm 実寸になる。
  */
-export async function generateAi(result: AnalysisResult, png: EmbeddedPng): Promise<Uint8Array> {
+export async function generateAi(
+  result: AnalysisResult,
+  png: EmbeddedPng,
+  basePng?: EmbeddedPng,
+): Promise<Uint8Array> {
   const { PDFDocument, PDFHexString, PDFName, PDFOperator, PDFOperatorNames, rgb } =
     await import('pdf-lib');
 
@@ -158,8 +163,11 @@ export async function generateAi(result: AnalysisResult, png: EmbeddedPng): Prom
 
   // 絵柄（最背面）。drawImage は PDF 座標（左下原点・Y 上向き）なので、mm の上端 Y を
   // ページ高さから引いて「画像の下辺」の位置へ直す。
+  // 台座の絵柄（任意形状 PNG・印刷 ON）も同じ絵柄レイヤーへ、台座の上面図の位置に置く。
   const embedded = await doc.embedPng(png.bytes);
   const imageRect = rectToPt(geometry.image, viewBox);
+  const baseEmbedded = basePng && geometry.baseImage ? await doc.embedPng(basePng.bytes) : null;
+  const baseImageRect = geometry.baseImage ? rectToPt(geometry.baseImage, viewBox) : null;
   inLayer('artwork', () => {
     page.drawImage(embedded, {
       x: imageRect.x,
@@ -167,6 +175,14 @@ export async function generateAi(result: AnalysisResult, png: EmbeddedPng): Prom
       width: imageRect.width,
       height: imageRect.height,
     });
+    if (baseEmbedded && baseImageRect) {
+      page.drawImage(baseEmbedded, {
+        x: baseImageRect.x,
+        y: pageHeight - (baseImageRect.y + baseImageRect.height),
+        width: baseImageRect.width,
+        height: baseImageRect.height,
+      });
+    }
   });
 
   // baseFigure モード：差込口・台座を別レイヤーに出す。

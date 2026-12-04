@@ -222,8 +222,12 @@ export function LeftPanel({
   };
   // 形状ごとに使う寸法だけを出す（SPEC「選択中の形状に該当するパラメータ欄だけを表示」）。
   const shape = parameters.baseShape;
-  const usesWidthDepth =
+  // 任意形状の PNG は台座の絵柄：一様スケールのため奥行は絵柄の縦横比で決まり（台座奥行は不要）、
+  // 外形は台座用のカットライン設定から作る（SPEC「台座の絵柄」）。
+  const usesArtwork = shape === 'custom' && baseShapeSource?.kind === 'png';
+  const usesWidth =
     shape === 'rect' || shape === 'roundedRect' || shape === 'ellipse' || shape === 'custom';
+  const usesDepth = usesWidth && !usesArtwork;
   const usesDiameter = shape === 'circle' || shape === 'polygon';
 
   // ネイティブのファイル選択ダイアログは非表示 input を経由して開く。
@@ -516,14 +520,38 @@ export function LeftPanel({
                         ? baseShapeSource.fileName
                         : t('leftPanel.baseShapeNotLoaded')}
                     </p>
+                    {baseShapeSource?.kind === 'svg' && (
+                      <p className="text-muted-foreground text-xs">
+                        {t('leftPanel.baseShapeSourceHintSvg')}
+                      </p>
+                    )}
                   </div>
                 )}
 
-                {usesWidthDepth && (
+                {usesArtwork && (
+                  <div className="flex items-start gap-2">
+                    <Checkbox
+                      id="base-print-artwork"
+                      checked={parameters.basePrintArtwork}
+                      onCheckedChange={(checked) =>
+                        onParametersChange({ basePrintArtwork: checked === true })
+                      }
+                    />
+                    <Label htmlFor="base-print-artwork" className="leading-none font-normal">
+                      {t('leftPanel.basePrintArtwork')}
+                    </Label>
+                  </div>
+                )}
+
+                {usesWidth && (
                   <NumberField
                     id="base-width"
                     label={t(
-                      shape === 'ellipse' ? 'leftPanel.baseWidthEllipse' : 'leftPanel.baseWidth',
+                      usesArtwork
+                        ? 'leftPanel.baseWidthArtwork'
+                        : shape === 'ellipse'
+                          ? 'leftPanel.baseWidthEllipse'
+                          : 'leftPanel.baseWidth',
                     )}
                     unit="mm"
                     value={parameters.baseWidthMm}
@@ -531,7 +559,7 @@ export function LeftPanel({
                     onValueChange={(baseWidthMm) => onParametersChange({ baseWidthMm })}
                   />
                 )}
-                {usesWidthDepth && (
+                {usesDepth && (
                   <NumberField
                     id="base-depth"
                     label={t(
@@ -590,6 +618,63 @@ export function LeftPanel({
                       onParametersChange({ basePolygonRotationDeg })
                     }
                   />
+                )}
+
+                {/* 台座の絵柄のカットライン。フィギュア（アクリル板）と同じ項目を台座用に独立して持つ。 */}
+                {usesArtwork && (
+                  <div className="grid gap-4 border-l-2 pl-3">
+                    <p className="text-sm font-medium">{t('leftPanel.baseArtworkCutline')}</p>
+                    <SliderWithInput
+                      id="base-alpha-threshold"
+                      label={t('leftPanel.alphaThreshold')}
+                      value={parameters.baseAlphaThreshold}
+                      min={PARAMETER_CONSTRAINTS.baseAlphaThreshold.min}
+                      max={PARAMETER_CONSTRAINTS.baseAlphaThreshold.max}
+                      step={PARAMETER_CONSTRAINTS.baseAlphaThreshold.step}
+                      onChange={(baseAlphaThreshold) => onParametersChange({ baseAlphaThreshold })}
+                    />
+                    <NumberField
+                      id="base-cutline-margin"
+                      label={t('leftPanel.cutLineMargin')}
+                      unit="mm"
+                      value={parameters.baseCutLineMarginMm}
+                      constraint={PARAMETER_CONSTRAINTS.baseCutLineMarginMm}
+                      onValueChange={(baseCutLineMarginMm) =>
+                        onParametersChange({ baseCutLineMarginMm })
+                      }
+                    />
+                    <SliderWithInput
+                      id="base-cutline-smoothing"
+                      label={t('leftPanel.cutLineSmoothing')}
+                      value={parameters.baseCutLineSmoothing}
+                      min={PARAMETER_CONSTRAINTS.baseCutLineSmoothing.min}
+                      max={PARAMETER_CONSTRAINTS.baseCutLineSmoothing.max}
+                      step={PARAMETER_CONSTRAINTS.baseCutLineSmoothing.step}
+                      onChange={(baseCutLineSmoothing) =>
+                        onParametersChange({ baseCutLineSmoothing })
+                      }
+                    />
+                    <NumberField
+                      id="base-gap-fill-threshold"
+                      label={t('leftPanel.gapFillThreshold')}
+                      unit="mm"
+                      value={parameters.baseGapFillThresholdMm}
+                      constraint={PARAMETER_CONSTRAINTS.baseGapFillThresholdMm}
+                      onValueChange={(baseGapFillThresholdMm) =>
+                        onParametersChange({ baseGapFillThresholdMm })
+                      }
+                    />
+                    <NumberField
+                      id="base-min-bridge-width"
+                      label={t('leftPanel.minBridgeWidth')}
+                      unit="mm"
+                      value={parameters.baseMinBridgeWidthMm}
+                      constraint={PARAMETER_CONSTRAINTS.baseMinBridgeWidthMm}
+                      onValueChange={(baseMinBridgeWidthMm) =>
+                        onParametersChange({ baseMinBridgeWidthMm })
+                      }
+                    />
+                  </div>
                 )}
               </ParameterSection>
             )}

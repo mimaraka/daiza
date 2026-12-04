@@ -23,6 +23,11 @@
 // クラッシュさせず、UI がメッセージ表示へ落とせる形（AnalysisError）で失敗を伝える。
 
 import { computeBase, computeBaseTopYPixel } from '@/analysis/base';
+import {
+  buildBaseCutline,
+  type BaseCutlineMemo,
+  type BaseImageAnalysis,
+} from '@/analysis/baseCutline';
 import { polygonCentroid, toCentroid, type CentroidPixel } from '@/analysis/centroid';
 import {
   attachSlotBody,
@@ -32,7 +37,7 @@ import {
   unionSlotRects,
 } from '@/analysis/contour';
 import type { DilatedMask } from '@/analysis/distance';
-import { buildFootprint } from '@/analysis/footprint';
+import { buildFootprint, type FootprintSource } from '@/analysis/footprint';
 import { buildKeychainResult } from '@/analysis/keychain';
 import { computeDpi, computeMmPerPixel, computePhysicalSize } from '@/analysis/scale';
 import { findSlot } from '@/analysis/slot';
@@ -42,9 +47,9 @@ import type {
   AnalysisErrorKind,
   AnalysisParameters,
   AnalysisResult,
-  BaseShapeSource,
   Centroid,
   Contour,
+  Point,
   Size,
   SlotResult,
 } from '@/model/types';
@@ -69,8 +74,21 @@ type PipelineErrorKind = Extract<
   | 'slotPlacementFailed'
   | 'holePlacementFailed'
   | 'baseShapeFailed'
+  | 'baseShapeEmptyPng'
+  | 'baseScaleFailed'
   | 'baseCalculationFailed'
 >;
+
+/**
+ * 任意形状の台座ソース（解析側の形）。
+ *
+ *   svg … 正規化済み折れ線（台座幅 × 台座奥行へ非等方スケール）。
+ *   png … 台座の絵柄の α プレーンとそのカットラインメモ。外形は台座用カットラインパラメータから
+ *         analysis/baseCutline が起こす。Worker 実行時は Worker 内キャッシュから組み立てる。
+ */
+export type BaseShapeInput =
+  | { kind: 'svg'; outline: readonly Point[] }
+  | { kind: 'png'; image: BaseImageAnalysis; memo?: BaseCutlineMemo };
 
 /** 解析の成否。成功なら結果一式、失敗なら型付きエラー。 */
 export type AnalysisOutcome =
@@ -248,7 +266,12 @@ function binarize(
   // 位置を測るため、こちらを基準にするとルーラーの読みとフィギュア高さが一致する。
   // 1 行しか無い退化画像でもゼロ除算しないよう下限 1 を置く。
   const binary = rows
-    ? { mask, figureHeightPixels: Math.max(1, rows.maxY - rows.minY), minY: rows.minY, maxY: rows.maxY }
+    ? {
+        mask,
+        figureHeightPixels: Math.max(1, rows.maxY - rows.minY),
+        minY: rows.minY,
+        maxY: rows.maxY,
+      }
     : null;
 
   if (memo) {
@@ -350,7 +373,7 @@ function buildSlottedCutline(
  * パラメータが同じ間は再利用される。それ以外（重心・差込口・台座 footprint・台座・転倒角）は
  * 頂点数に比例する軽量計算のみで、台座形状・寸法を変えてもカットライン段は再計算されない。
  *
- * baseShapeSource は台座形状「任意形状」のときだけ使う（それ以外の形状では無視される）。
+ * baseShape は台座形状「任意形状」のときだけ使う（それ以外の形状では無視される）。
  *
  * image は寸法だけを使うため、Worker 側は ImageData を持たない {width, height} でも呼べる。
  */
@@ -362,16 +385,14 @@ function buildContourAndCentroid(
   imageAnalysis: ImageAnalysis,
   params: AnalysisParameters,
   cutlineMemo?: CutlineMemo,
-):
-  | {
-      contour: Contour;
-      centroidPixel: CentroidPixel;
-      mmPerPixel: number;
-      binary: BinaryImage;
-      dilated: DilatedMask;
-      contourKey: string;
-    }
-  | null {
+): {
+  contour: Contour;
+  centroidPixel: CentroidPixel;
+  mmPerPixel: number;
+  binary: BinaryImage;
+  dilated: DilatedMask;
+  contourKey: string;
+} | null {
   const binary = binarize(imageAnalysis, params.alphaThreshold, cutlineMemo);
   if (!binary) {
     return null;
@@ -479,12 +500,46 @@ function runKeychainAnalysis(
 }
 
 /**
+ * 任意形状のソースを footprint の素材へ解決する。
+ *
+ * 任意形状以外では素材は不要（null）。PNG の絵柄はここで台座カットラインを起こす（O(W×H) だが
+ * メモ化され、台座形状が任意形状でない間は一切走らない）。
+ */
+function resolveFootprintSource(
+  params: AnalysisParameters,
+  baseShape: BaseShapeInput | null,
+): { ok: true; source: FootprintSource | null } | { ok: false; kind: PipelineErrorKind } {
+  if (params.baseShape !== 'custom' || !baseShape) {
+    return { ok: true, source: null };
+  }
+  if (baseShape.kind === 'svg') {
+    return { ok: true, source: { kind: 'outline', outline: baseShape.outline } };
+  }
+  const cutline = buildBaseCutline(baseShape.image, params, baseShape.memo);
+  if (!cutline.ok) {
+    return { ok: false, kind: cutline.kind };
+  }
+  return {
+    ok: true,
+    source: {
+      kind: 'artwork',
+      contour: cutline.contour,
+      mmPerPixel: cutline.mmPerPixel,
+      imageWidthPx: baseShape.image.width,
+      imageHeightPx: baseShape.image.height,
+      printArtwork: params.basePrintArtwork,
+      alphaThreshold: params.baseAlphaThreshold,
+    },
+  };
+}
+
+/**
  * 台座設計モードの第 2 相。既存の runAnalysis と同等。
  */
 function runBaseAnalysis(
   imageAnalysis: ImageAnalysis,
   params: AnalysisParameters,
-  baseShapeSource: BaseShapeSource | null,
+  baseShape: BaseShapeInput | null,
   cutlineMemo?: CutlineMemo,
 ): AnalysisOutcome {
   const { width, height } = imageAnalysis;
@@ -515,7 +570,11 @@ function runBaseAnalysis(
     cutlineMemo,
   );
 
-  const footprint = buildFootprint(params, baseShapeSource);
+  const footprintSource = resolveFootprintSource(params, baseShape);
+  if (!footprintSource.ok) {
+    return fail(footprintSource.kind);
+  }
+  const footprint = buildFootprint(params, footprintSource.source);
   if (!footprint) {
     return fail('baseShapeFailed');
   }
@@ -557,11 +616,11 @@ function runBaseAnalysis(
 export function runAnalysis(
   imageAnalysis: ImageAnalysis,
   params: AnalysisParameters,
-  baseShapeSource: BaseShapeSource | null,
+  baseShape: BaseShapeInput | null,
   cutlineMemo?: CutlineMemo,
 ): AnalysisOutcome {
   if (params.designMode === 'keychain') {
     return runKeychainAnalysis(imageAnalysis, params, cutlineMemo);
   }
-  return runBaseAnalysis(imageAnalysis, params, baseShapeSource, cutlineMemo);
+  return runBaseAnalysis(imageAnalysis, params, baseShape, cutlineMemo);
 }

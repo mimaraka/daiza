@@ -24,10 +24,10 @@ export interface AppState {
   /** ユーザー操作のパラメータ。 */
   parameters: AnalysisParameters;
   /**
-   * 任意形状の台座形状ソース（正規化済み折れ線）。未読込なら null。
+   * 任意形状の台座形状ソース（SVG は正規化済み折れ線、PNG は絵柄のビットマップ）。未読込なら null。
    *
-   * パラメータではなく独立した状態として持つ：数百〜千頂点の折れ線であり、値ではなく
-   * 「読み込んだ資産」だからである（画像と同じ位置づけ）。台座形状が 'custom' の間は
+   * パラメータではなく独立した状態として持つ：値ではなく「読み込んだ資産」だからである
+   * （画像と同じ位置づけ）。PNG の解析用画素は pixelStore 経由で Worker へ渡し、ここには置かない。台座形状が 'custom' の間は
    * これが無いと footprint を作れないため、解析は baseShapeFailed になる。
    */
   baseShapeSource: BaseShapeSource | null;
@@ -74,6 +74,14 @@ export const DEFAULT_PARAMETERS: AnalysisParameters = {
   baseDiameterMm: 50,
   basePolygonSides: 6,
   basePolygonRotationDeg: 0,
+  // 台座 PNG のカットライン系はフィギュアと同じ既定値から始める（同じ印刷・加工条件を想定）。
+  baseAlphaThreshold: 0,
+  baseCutLineMarginMm: 3,
+  baseCutLineSmoothing: 0,
+  baseGapFillThresholdMm: 3,
+  baseMinBridgeWidthMm: 6,
+  // PNG を読み込んだ時点で絵柄を載せる（PNG は絵柄として扱うのが既定）。
+  basePrintArtwork: true,
   showBackPlate: false,
   // デザインモードは UI 上のトグル。既定は台座設計。
   designMode: 'baseFigure',
@@ -203,6 +211,12 @@ export const PARAMETER_CONSTRAINTS = {
   basePolygonSides: { min: 3, max: 12, step: 1 },
   // 回転角。正の向きは方位角（右 0° → 前 90°）と同じ。
   basePolygonRotationDeg: { min: -180, max: 180, step: 1 },
+  // 台座 PNG のカットライン系。意味・制約はフィギュア側の同名パラメータと同じ。
+  baseAlphaThreshold: { min: 0, max: 0.99, step: 0.01 },
+  baseCutLineMarginMm: { min: 0, max: 10, step: 0.5 },
+  baseCutLineSmoothing: { min: 0, max: 5, step: 1 },
+  baseGapFillThresholdMm: { min: 0, max: 20, step: 0.5 },
+  baseMinBridgeWidthMm: { min: 0.5, max: 20, step: 0.5 },
   // キーホルダー穴の直径。1–10 mm、0.5 mm 刻み（grilling で確定）。
   keychainHoleDiameterMm: { min: 1, max: 10, step: 0.5 },
   // キーホルダー穴の上端からの余裕。実効範囲はカットライン高さで決まるため、
@@ -303,7 +317,17 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
 
     case 'setBaseShapeSource': {
-      // 読み込んだ時点で台座奥行をソースのアスペクト比へ合わせる（台座幅は維持。SPEC
+      // パラメータ変更と同じ扱い：直前の結果・エラーは破棄せず、再解析の応答が届いた時点で
+      // 置き換える（第 1 相が失敗している状態でここだけ error を消すと、再解析が走らず
+      // エラー表示だけが消えてしまう）。
+      const status = state.result ? 'analyzing' : state.status;
+
+      // PNG（絵柄）は一様スケールで奥行が台座幅から決まるため、台座奥行は触らない。
+      if (action.source.kind === 'png') {
+        return { ...state, baseShapeSource: action.source, status };
+      }
+
+      // SVG は読み込んだ時点で台座奥行をソースのアスペクト比へ合わせる（台座幅は維持。SPEC
       // 「正規化とスケール」）。以後は幅・奥行を独立に変更でき、引き伸ばしも許す。
       // 奥行の変更は角丸半径の上限にも効くため、必ず normalizeParameters を通す。
       const { baseWidthMm } = state.parameters;
@@ -313,14 +337,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const baseDepthMm = Number.isFinite(depth)
         ? clamp(Math.round(depth * 10) / 10, constraint.min, constraint.max)
         : state.parameters.baseDepthMm;
-      // パラメータ変更と同じ扱い：直前の結果・エラーは破棄せず、再解析の応答が届いた時点で
-      // 置き換える（第 1 相が失敗している状態でここだけ error を消すと、再解析が走らず
-      // エラー表示だけが消えてしまう）。
       return {
         ...state,
         baseShapeSource: action.source,
         parameters: normalizeParameters({ ...state.parameters, baseDepthMm }),
-        status: state.result ? 'analyzing' : state.status,
+        status,
       };
     }
 

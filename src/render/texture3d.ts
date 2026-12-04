@@ -22,6 +22,7 @@
 // だけ格子が抜ける）。床の map に焼けば床は不透明のままなので、アクリル越しでも格子が見える。
 
 import type { Point } from '@/model/types';
+import type { Scene3dBase } from '@/render/scene3d';
 import { alphaCutoff } from '@/utils/image';
 
 /** テクスチャの長辺の上限(px)。 */
@@ -169,6 +170,71 @@ export function buildArtworkTextures(
   }
 
   return { artwork, white };
+}
+
+/**
+ * 台座の絵柄テクスチャ（白版と合成済み・α は 0/1 の 2 値）を作る。
+ *
+ * 台座の絵柄は板の絵柄と同じく「白版の上にインク」を合成して不透明にする（透過の背景バッファへ
+ * 描かれるようにするため。[[buildArtworkTextures]] 参照）。上からしか見えないので白版単体の
+ * レイヤは作らない。α は白版の範囲だけ 1 に 2 値化しておき、three 側は alphaTest 0.5 で
+ * 切り抜けばよいようにする（台座用のアルファ閾値を three 側へ持ち回らない）。
+ *
+ * スリットは貫通穴なのでインクが載らない。ツメが挿さる位置にインク面が残ると板と交差して
+ * 見えるため、スリットの矩形を透明に抜く。
+ *
+ * 台座に絵柄の配置が無い（任意形状 PNG 以外・印刷 OFF）ときは null。
+ */
+export function buildBaseArtworkTexture(
+  bitmap: ImageBitmap,
+  base: Scene3dBase,
+): HTMLCanvasElement | null {
+  const artworkRect = base.artwork;
+  if (!artworkRect) {
+    return null;
+  }
+  const scale = Math.min(1, MAX_TEXTURE_SIZE / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const [canvas, ctx] = createCanvas(width, height);
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  const source = ctx.getImageData(0, 0, width, height);
+  const cutoff = alphaCutoff(artworkRect.alphaThreshold);
+  const opaque = new Uint8Array(width * height);
+  for (let p = 0; p < opaque.length; p++) {
+    opaque[p] = (source.data[p * 4 + 3] ?? 0) > cutoff ? 1 : 0;
+  }
+
+  // 白版の上に絵柄を刷る：不透明画素はインクの α で白と混ぜ、それ以外は完全透明にする。
+  const { data } = source;
+  for (let p = 0; p < opaque.length; p++) {
+    const i = p * 4;
+    if (opaque[p]) {
+      const a = (data[i + 3] ?? 0) / 255;
+      data[i] = Math.round((data[i] ?? 0) * a + 255 * (1 - a));
+      data[i + 1] = Math.round((data[i + 1] ?? 0) * a + 255 * (1 - a));
+      data[i + 2] = Math.round((data[i + 2] ?? 0) * a + 255 * (1 - a));
+      data[i + 3] = 255;
+    } else {
+      data[i + 3] = 0;
+    }
+  }
+  ctx.putImageData(source, 0, 0);
+
+  // スリット（ローカル mm。幅 = 差込口幅、開口 = 板厚、中心 = (0, 前後オフセット)）を
+  // テクスチャ画素へ写して抜く。
+  const { slot } = base;
+  const sx = width / artworkRect.width;
+  const sy = height / artworkRect.height;
+  ctx.clearRect(
+    (-slot.widthMm / 2 - artworkRect.x) * sx,
+    (slot.centerZMm - slot.openingMm / 2 - artworkRect.y) * sy,
+    slot.widthMm * sx,
+    slot.openingMm * sy,
+  );
+
+  return canvas;
 }
 
 /**

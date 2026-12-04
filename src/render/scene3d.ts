@@ -72,6 +72,15 @@ export interface Scene3dPlate {
   readonly maxXMm: number;
 }
 
+/** 台座へ印刷する絵柄の配置（台座ローカル座標 mm）と、白版の切り抜きに使う不透明判定しきい値。 */
+export interface Scene3dBaseArtwork {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly alphaThreshold: number;
+}
+
 /** 台座（footprint を板厚ぶん押し出し、スリットを貫通穴として開けたもの）。 */
 export interface Scene3dBase {
   /**
@@ -90,6 +99,11 @@ export interface Scene3dBase {
     readonly openingMm: number;
     readonly centerZMm: number;
   };
+  /**
+   * 台座に印刷する絵柄を置く矩形（任意形状 PNG で印刷 ON のときだけ）。台座ローカル座標 mm を
+   * そのまま使う：x = 右正（シーンの X）、y = 前正（シーンの Z）。左上（x, y）= 絵柄の左・後端。
+   */
+  readonly artwork: Scene3dBaseArtwork | null;
 }
 
 /** 初期構図（＝視点リセットの戻り先）。 */
@@ -215,6 +229,9 @@ export function buildScene3d(result: AnalysisResult): Scene3dGeometry {
         openingMm: thicknessMm,
         centerZMm: slot.depthOffsetMm,
       },
+      artwork: base.footprint.artwork
+        ? { ...base.footprint.artwork.rect, alphaThreshold: base.footprint.artwork.alphaThreshold }
+        : null,
     },
     artwork: {
       centerX: imageTopLeft.x + imageWidthMm / 2,
@@ -365,16 +382,9 @@ export function buildKeychainScene3d(
  * クラスプ先端が原点、板が下に下がっている。全体の高さにチェーン長を含めて
  * フィットさせ、正面やや斜め上から見る。
  */
-function keychainCameraFrame(
-  minXMm: number,
-  maxXMm: number,
-  minYMm: number,
-): Scene3dCamera {
+function keychainCameraFrame(minXMm: number, maxXMm: number, minYMm: number): Scene3dCamera {
   const widthMm = Math.max(maxXMm - minXMm, 1);
-  const totalHeightMm = Math.max(
-    KEYCHAIN_CLASP_LENGTH_MM + KEYCHAIN_CHAIN_LENGTH_MM - minYMm,
-    1,
-  );
+  const totalHeightMm = Math.max(KEYCHAIN_CLASP_LENGTH_MM + KEYCHAIN_CHAIN_LENGTH_MM - minYMm, 1);
   const radiusMm = 0.5 * Math.hypot(widthMm, totalHeightMm);
   const distanceMm = (radiusMm / Math.tan(degToRad(CAMERA_FOV_DEG) / 2)) * CAMERA_FIT_MARGIN;
 

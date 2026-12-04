@@ -39,6 +39,7 @@ import { Grid } from '@/components/Grid';
 import { RULER_SIZE_PX, Ruler } from '@/components/Ruler';
 import { TopView } from '@/components/TopView';
 import { Button } from '@/components/ui/button';
+import { bitmapToPngDataUrl } from '@/export/raster';
 import { useTranslation } from '@/locales';
 import { buildOverlayShapes } from '@/render/overlay';
 import { buildSimulationShapes } from '@/render/simulation';
@@ -52,6 +53,9 @@ import { radToDeg } from '@/utils/geometry';
 
 /** 3D プレビュー（three.js / R3F を含むチャンク）。3D へ切り替えるまで読み込まない。 */
 const Preview3d = lazy(() => import('@/components/preview3d/Preview3d'));
+
+/** 上面図インセットへ載せる台座絵柄の長辺(px)。インセット（132px）を高 DPI でも粗く見せない程度。 */
+const TOP_VIEW_ARTWORK_PX = 512;
 
 /**
  * 外形（カットライン）の塗り・線の色。完成プレビューモードでは台座もこの色で描き、
@@ -97,6 +101,11 @@ export interface PreviewProps {
   backImage?: FigureImage | null;
   /** アクリル板の板厚(mm)。3D プレビューで使用する。 */
   thicknessMm?: number;
+  /**
+   * 台座に印刷する絵柄（任意形状 PNG のビットマップ）。上面図インセットと 3D で、解析結果の
+   * footprint.artwork（配置）があるときだけ描く。省略時は null。
+   */
+  baseArtwork?: ImageBitmap | null;
   /** 解析の進行状態。'analyzing' の間は解析中インジケータを重ねる。 */
   status?: AnalysisStatus;
   /**
@@ -118,6 +127,7 @@ export function Preview({
   designMode = 'baseFigure',
   backImage = null,
   thicknessMm = 3,
+  baseArtwork = null,
   status,
   error,
   onImageFile,
@@ -180,7 +190,17 @@ export function Preview({
   // その選択を優先する（SPEC「ユーザーのトグル操作を優先する」）。3D 中は出さない。
   // baseFigure 結果があるときのみ。
   const topViewDefault = result != null && !result.keychain && result.base?.shape !== 'rect';
-  const showTopView = (topViewOverride ?? topViewDefault) && topView != null && !show3d && !result?.keychain;
+  const showTopView =
+    (topViewOverride ?? topViewDefault) && topView != null && !show3d && !result?.keychain;
+
+  // 上面図インセットの絵柄。インセットは 132px 角なので、長辺を抑えた data URL で足りる。
+  // 絵柄が変わったときだけ作り直す（インセットを出していない間は作らない）。
+  const wantsArtworkHref = showTopView && topView?.artwork != null && baseArtwork != null;
+  const topViewArtworkHref = useMemo(
+    () =>
+      wantsArtworkHref && baseArtwork ? bitmapToPngDataUrl(baseArtwork, TOP_VIEW_ARTWORK_PX) : null,
+    [wantsArtworkHref, baseArtwork],
+  );
 
   // Fit/100% が収める内容範囲。画像だけでなくカットライン（余白で画像枠外へ広がり得る）や
   // 差込口・台座・支持範囲・キーホルダー穴を含む外接矩形にすることで、余白を増やしても
@@ -221,8 +241,14 @@ export function Preview({
       include(overlay.plumb.to.x, overlay.plumb.to.y);
     }
     if (overlay.hole) {
-      include(overlay.hole.center.x - overlay.hole.radius, overlay.hole.center.y - overlay.hole.radius);
-      include(overlay.hole.center.x + overlay.hole.radius, overlay.hole.center.y + overlay.hole.radius);
+      include(
+        overlay.hole.center.x - overlay.hole.radius,
+        overlay.hole.center.y - overlay.hole.radius,
+      );
+      include(
+        overlay.hole.center.x + overlay.hole.radius,
+        overlay.hole.center.y + overlay.hole.radius,
+      );
     }
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   }, [image, overlay]);
@@ -373,6 +399,7 @@ export function Preview({
                   showBackPlate={showBackPlate}
                   backImage={backImage}
                   thicknessMm={thicknessMm}
+                  baseArtwork={baseArtwork}
                 />
               </Suspense>
             </KeepAlive3d>
@@ -483,7 +510,8 @@ export function Preview({
                 {!finishView && (
                   <>
                     {/* 差込部（青矩形 2 つ）。baseFigure モードのみ。 */}
-                    {overlay.neck && overlay.tab &&
+                    {overlay.neck &&
+                      overlay.tab &&
                       [overlay.neck, overlay.tab].map((rect) => (
                         <rect
                           key={rect.role}
@@ -554,7 +582,7 @@ export function Preview({
 
           {/* 上面図インセット（右下・表示操作コントロールの上）。前面図に現れない台座の奥行・
               形状と、重心投影が支持範囲（凸包）に収まっているかを確認するための表示専用の図。 */}
-          {showTopView && topView && <TopView shapes={topView} />}
+          {showTopView && topView && <TopView shapes={topView} artworkHref={topViewArtworkHref} />}
 
           {/* 表示操作コントロール。stage の上（右下）へ重ねる。ボタン操作でパンが
               誤発火しないよう、ここでの pointerdown はコンテナへ伝播させない。 */}
@@ -751,10 +779,7 @@ export function Preview({
  */
 function KeepAlive3d({ active, children }: { active: boolean; children: ReactNode }) {
   return (
-    <div
-      style={{ display: active ? 'block' : 'none' }}
-      className="absolute inset-0"
-    >
+    <div style={{ display: active ? 'block' : 'none' }} className="absolute inset-0">
       {children}
     </div>
   );

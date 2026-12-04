@@ -50,7 +50,7 @@ src/
   components/     LeftPanel / Preview / ResultPanel / ExportPanel / Ruler / Grid / TopView … UI（3ペイン構成）
                   preview3d/                                  … 3Dビュー（R3F。Preview から lazy 読み込み）
   analysis/       imageLoader, baseShapeSource, scale, contour, distance, centroid, slot,
-                  footprint, base, stability, pipeline, analysis.worker  … 純粋ロジック
+                  footprint, baseCutline, base, stability, pipeline, analysis.worker  … 純粋ロジック
                   （imageLoader / baseShapeSource だけは入力の受け口として DOM に依存）
   render/         overlay, simulation, ruler, scene3d, topView … 描画モデル（純粋）
                   texture3d                                   … 絵柄／白版・床タイルのテクスチャ（DOM 依存）
@@ -87,7 +87,10 @@ src/
 
 ### 入力の受け口（画像・台座形状ソース）
 
-`analysis/imageLoader`（フィギュアPNG）と `analysis/baseShapeSource`（任意形状の台座：PNGシルエット／SVGパス）は解析層で唯一 DOM に依存する。台座形状ソースは **PNG は固定しきい値 α>127**（絵柄用のアルファ閾値は適用しない）・最大面積パーツ・軽い平滑化、**SVG はブラウザの SVG 実装へ解釈を委ねる**（非表示SVGへ幾何属性だけを複製して挿入し `getTotalLength`/`getPointAtLength` でサンプリング。独自パーサは書かない。サブパスの切れ目は「サンプル間隔に対する飛び」で検出する）。結果は bbox 正規化した折れ線として state に持ち、ピクセルデータは保持しない。読込時に台座奥行がソースのアスペクト比へ自動追従する（幅は維持）。
+`analysis/imageLoader`（フィギュアPNG）と `analysis/baseShapeSource`（任意形状の台座：PNG絵柄／SVGパス）は解析層で唯一 DOM に依存する。
+
+- **SVG はブラウザの SVG 実装へ解釈を委ねる**（非表示SVGへ幾何属性だけを複製して挿入し `getTotalLength`/`getPointAtLength` でサンプリング。独自パーサは書かない。サブパスの切れ目は「サンプル間隔に対する飛び」で検出する）。結果は bbox 正規化した折れ線として state に持ち、台座幅 × 台座奥行へ非等方スケールする。読込時に台座奥行がソースのアスペクト比へ自動追従する（幅は維持）。
+- **PNG は台座へ印刷する絵柄**として扱う（SPEC「PNG（台座の絵柄）」）。外形はフィギュアと同じカットライン手順を、台座用に独立したパラメータ（`baseAlphaThreshold` / `baseCutLineMarginMm` / `baseCutLineSmoothing` / `baseGapFillThresholdMm` / `baseMinBridgeWidthMm`）で解析のたびに起こす（`analysis/baseCutline`。別メモで段ごとメモ化）。スケールは**一様**で台座幅基準：`(台座幅 − 余白×2) / 絵柄の幅(px)`。奥行は縦横比で決まり台座奥行は使わない。画素はフィギュアと同様 `pixelStore` の台座用の口 → Worker（`setBaseImage` で α プレーンをキャッシュ、`runAnalysis` は id で参照）。state には `ImageBitmap` だけ。絵柄の配置は `footprint.artwork`（印刷 OFF なら付かない）で、上面図インセット・3D（台座底面のすぐ上の印刷面、スリット部は抜く）・SVG/.ai・3Dモックアップがこれを見て描く。
 
 ### プレビューの3モード
 
@@ -112,7 +115,7 @@ React Hooksのみで管理する。**Redux等の大掛かりなグローバル�
 
 ## エラーハンドリング
 
-以下は例外でクラッシュさせず、**プレビュー前面のオーバーレイ**として表示する（列の上へ積むとエラーの出入りでビューワーの寸法が変わり、表示が跳ねるため）：PNG読み込み失敗 / 非対応画像 / 透明画像（アルファ閾値が高すぎて不透明画素が残らない場合を含む）/ スケール計算不可 / 差込口配置不可 / 台座計算不可 / 台座形状が利用できない（`baseShapeFailed`。任意形状のソース未読込・読込失敗）。
+以下は例外でクラッシュさせず、**プレビュー前面のオーバーレイ**として表示する（列の上へ積むとエラーの出入りでビューワーの寸法が変わり、表示が跳ねるため）：PNG読み込み失敗 / 非対応画像 / 透明画像（アルファ閾値が高すぎて不透明画素が残らない場合を含む）/ スケール計算不可 / 差込口配置不可 / 台座計算不可 / 台座形状が利用できない（`baseShapeFailed`。任意形状のソース未読込・読込失敗）/ 台座の絵柄に不透明画素が無い（`baseShapeEmptyPng`）/ 台座 PNG のスケール計算不可（`baseScaleFailed`。台座幅 ≦ 台座の余白×2）。
 
 ## コード品質要件（SPEC準拠）
 

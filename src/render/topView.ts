@@ -39,6 +39,8 @@ export interface TopViewBox {
 export interface TopViewShapes {
   /** 台座 footprint の曲線パス（`d` 属性）。 */
   readonly footprintPath: string;
+  /** 台座に印刷する絵柄を置く矩形（絵柄付きの任意形状 PNG のときだけ）。 */
+  readonly artwork: TopViewRect | null;
   /** 台座に切るスリット（幅 = 差込口幅、開口 = 板厚、中心 = (0, 前後オフセット)）。 */
   readonly slot: TopViewRect;
   /** 重心の鉛直投影。支持（凸包内）の可否を目で見るための赤点。 */
@@ -96,6 +98,7 @@ export function buildTopViewShapes(result: AnalysisResult): TopViewShapes {
 
   return {
     footprintPath: curvePathData(footprint.curve),
+    artwork: footprint.artwork ? { ...footprint.artwork.rect } : null,
     slot: slotRect,
     centroid: projection,
     worst,
