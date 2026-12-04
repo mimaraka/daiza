@@ -77,28 +77,81 @@ export type BaseShape =
   | 'circle' // 円形：台座直径
   | 'ellipse' // 楕円：台座幅（左右径） × 台座奥行（前後径）
   | 'polygon' // 正多角形：台座直径（外接円） ＋ 辺数 ＋ 回転角
-  | 'custom'; // 任意形状：台座幅 × 台座奥行（bbox） ＋ 台座形状ソース
+  | 'custom'; // 任意形状：SVG は台座幅 × 台座奥行（bbox）、PNG は台座幅（絵柄を一様スケール）
 
 /**
- * 任意形状（PNG シルエット / SVG パス）から読み込んだ台座外形。
+ * 任意形状の SVG パスから読み込んだ台座外形。
  *
- * ピクセルデータは保持しない（`ImageData` を state に載せない制約と同じ）。輪郭は
  * **バウンディングボックスで正規化**した閉じた折れ線として持ち、footprint 化のときに
  * 台座幅 × 台座奥行へ非等方スケールする（元ファイルの実寸・単位は使わない。SPEC
  * 「正規化とスケール」）。
  */
-export interface BaseShapeSource {
-  /** 由来。UI 表示と、読み込み時の処理の違いを説明するために持つ。 */
-  kind: 'png' | 'svg';
+export interface BaseShapeSvgSource {
+  kind: 'svg';
   /** 読み込み元のファイル名（UI 表示用）。 */
   fileName: string;
   /**
    * 正規化済みの閉じた折れ線。x・y とも [-0.5, 0.5]（bbox 中心が原点）で、
-   * **y は前（手前）が正**（上面図の規約。PNG / SVG の下方向 +Y がそのまま前に対応する）。
+   * **y は前（手前）が正**（上面図の規約。SVG の下方向 +Y がそのまま前に対応する）。
    */
   outline: Point[];
   /** ソースのアスペクト比（幅 / 奥行）。読み込み時に台座奥行を自動設定するために使う。 */
   aspectRatio: number;
+}
+
+/**
+ * 任意形状の PNG（台座の絵柄）。
+ *
+ * PNG は「形」ではなく**台座に印刷する絵柄**として扱う（SPEC「台座の絵柄」）。外形はフィギュアと
+ * 同じ手順（二値化 → 余白オフセット → 隙間埋め → 連結 → 平滑化）で、台座用のカットライン
+ * パラメータ（baseAlphaThreshold ほか）から解析のたびに作る。そのため輪郭ではなく画素を
+ * 保持する必要があるが、FigureImage と同じ理由で ImageData は state に載せない：解析用 RGBA は
+ * model/pixelStore（台座用の口）経由で Worker へ一度だけ転送し、state には描画用の
+ * ImageBitmap だけを置く。
+ */
+export interface BaseShapePngSource {
+  kind: 'png';
+  fileName: string;
+  /**
+   * 読み込みごとに一意な識別子。Worker 内の台座画像キャッシュと pixelStore の鍵。
+   * フィギュア画像（FigureImage.id）とは独立に採番する。
+   */
+  imageId: number;
+  /** 上面図インセット・3D・エクスポートで絵柄を描くためのデコード済みビットマップ。 */
+  bitmap: ImageBitmap;
+  /** ピクセル寸法。 */
+  width: number;
+  height: number;
+}
+
+/** 任意形状の台座形状ソース（SVG パス／PNG 絵柄）。 */
+export type BaseShapeSource = BaseShapeSvgSource | BaseShapePngSource;
+
+/**
+ * 解析（Worker）へ渡す台座形状ソースの参照。
+ *
+ * SVG は軽い折れ線なのでそのまま、PNG は画素を Worker 内にキャッシュ済みなので id だけを送る
+ * （ImageBitmap を毎回構造化クローンしない）。
+ */
+export type BaseShapeRef =
+  { kind: 'svg'; outline: readonly Point[] } | { kind: 'png'; imageId: number };
+
+/**
+ * PNG 由来の footprint に印刷する絵柄の配置。
+ *
+ * 絵柄は footprint と同じ一様スケール（mm/px）で置かれるため、矩形は画像全体（透明余白を含む）を
+ * 台座ローカル座標(mm)に置いたもの。上辺 = 後、下辺 = 前（PNG の下方向が前）。
+ */
+export interface FootprintArtwork {
+  /** 画像全体を置く矩形（台座ローカル座標 mm。x = 左端、y = 後端）。 */
+  rect: { x: number; y: number; width: number; height: number };
+  /** 台座絵柄の実効解像度(DPI)＝ 25.4 / (mm/px)。 */
+  dpi: number;
+  /**
+   * 外形を作るのに使った不透明判定しきい値（baseAlphaThreshold）。白版（3D の印刷レイヤ）を外形と
+   * 同じ判定で切り抜くために結果へ持たせる（パラメータを別経路で持ち回らずに済む）。
+   */
+  alphaThreshold: number;
 }
 
 /**
@@ -125,6 +178,11 @@ export interface Footprint {
   widthMm: number;
   /** バウンディングボックスの奥行(mm)（＝前後径）。 */
   depthMm: number;
+  /**
+   * 台座へ印刷する絵柄の配置。PNG（絵柄）由来で「台座に絵柄を印刷する」が ON のときだけ存在する。
+   * 描画・エクスポートはこの有無だけで絵柄を描くかを決める。
+   */
+  artwork?: FootprintArtwork;
 }
 
 /**
@@ -236,8 +294,9 @@ export interface AnalysisParameters {
    * 前面図には現れない上面図の寸法で、スリット（幅 = 板厚）を内包する必要がある。前後方向の
    * 倒れにくさは転倒角(前)／(後) で判断する（結果パネル）。
    *
-   * 円形・正多角形では使わない（台座直径から決まる）。楕円では前後径、任意形状では footprint の
-   * バウンディングボックスの奥行として働く。
+   * 円形・正多角形では使わない（台座直径から決まる）。楕円では前後径、任意形状（SVG）では
+   * footprint のバウンディングボックスの奥行として働く。任意形状（PNG 絵柄）では絵柄を歪めない
+   * よう一様スケールするため使わない（奥行は台座幅と絵柄のアスペクト比から決まる）。
    */
   baseDepthMm: number;
   /** 台座 footprint の種類。既定は矩形（従来挙動）。 */
@@ -261,6 +320,24 @@ export interface AnalysisParameters {
    * 方位角（右 0° → 前 90°）と同じ。
    */
   basePolygonRotationDeg: number;
+  /**
+   * 台座 PNG（任意形状）の不透明判定しきい値。フィギュアの alphaThreshold と同じ意味だが、
+   * 台座の絵柄に対して独立に設定する（以下 base* のカットライン系パラメータも同様）。
+   */
+  baseAlphaThreshold: number;
+  /** 台座 PNG のカットライン余白(mm)。絵柄の外側へこの値ぶんオフセットした線が台座の外形。 */
+  baseCutLineMarginMm: number;
+  /** 台座 PNG のカットライン平滑化（Chaikin 反復回数）。 */
+  baseCutLineSmoothing: number;
+  /** 台座 PNG の隙間埋め閾値(mm, 0=無効)。 */
+  baseGapFillThresholdMm: number;
+  /** 台座 PNG で分離パーツを連結する連結部の最小幅(mm)。 */
+  baseMinBridgeWidthMm: number;
+  /**
+   * 台座 PNG の絵柄を台座へ印刷するか。OFF なら PNG は外形（シルエット＋余白）の決定にだけ使い、
+   * 上面図・3D・エクスポートに絵柄を描かない。
+   */
+  basePrintArtwork: boolean;
   /**
    * 3D プレビューで背後のアクリル板（バックプレート）を表示するか。視覚確認用の
    * 表示パラメータであり、解析・転倒角・エクスポートには影響しない。
@@ -478,6 +555,7 @@ export type AnalysisErrorKind =
   | 'baseShapeDecodeFailed' // 台座形状ソースのデコード失敗
   | 'baseShapeEmptyPng' // PNG シルエットから輪郭が抽出できない
   | 'baseShapeEmptySvg' // SVG から輪郭が抽出できない
+  | 'baseScaleFailed' // 台座 PNG のスケール計算不可（台座幅がカットライン余白×2 以下）
   | 'unexpectedError'; // 想定外の例外（バグ等）の受け皿。クラッシュさせず表示する
 
 /** UI へ提示するためのエラー情報。メッセージ文字列は UI 層の翻訳テーブルへ委ねる。 */

@@ -14,7 +14,12 @@ import {
   type KeychainScene3dGeometry,
   type Scene3dGeometry,
 } from '@/render/scene3d';
-import { buildArtworkTextures, buildBackTexture, inkAlphaTest } from '@/render/texture3d';
+import {
+  buildArtworkTextures,
+  buildBackTexture,
+  buildBaseArtworkTexture,
+  inkAlphaTest,
+} from '@/render/texture3d';
 
 /** 3D モックアップの出力サイズを調整するオプション。 */
 export interface Mockup3dOptions {
@@ -34,6 +39,7 @@ export async function generateMockup3dPng(
   thicknessMm: number,
   showBackPlate: boolean = false,
   backImage: FigureImage | null = null,
+  baseArtwork: ImageBitmap | null = null,
   options: Mockup3dOptions = {},
 ): Promise<string> {
   const size = options.size ?? 2048;
@@ -198,6 +204,8 @@ export async function generateMockup3dPng(
     backingMaterial.dispose();
   }
 
+  let baseArtworkPlane: import('three').Mesh | null = null;
+  let baseArtworkTexture: import('three').CanvasTexture | null = null;
   if (!isKeychain) {
     const baseGeometry = buildBaseGeometry((geometry as Scene3dGeometry).base, THREE);
     const baseMesh = new THREE.Mesh(
@@ -208,6 +216,30 @@ export async function generateMockup3dPng(
     scene.add(baseMesh);
     baseGeometry.dispose();
     baseMesh.material.dispose();
+
+    // 台座の絵柄：3D プレビュー（FigureScene）と同じく、台座底面のすぐ上に水平に寝かせる。
+    const base = (geometry as Scene3dGeometry).base;
+    const baseArtworkCanvas = baseArtwork ? buildBaseArtworkTexture(baseArtwork, base) : null;
+    if (baseArtworkCanvas && base.artwork) {
+      baseArtworkTexture = buildTexture(baseArtworkCanvas, THREE);
+      const plane = new THREE.Mesh(
+        new THREE.PlaneGeometry(base.artwork.width, base.artwork.height),
+        new THREE.MeshBasicMaterial({
+          map: baseArtworkTexture,
+          alphaTest: 0.5,
+          side: THREE.FrontSide,
+          transparent: false,
+        }),
+      );
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set(
+        base.artwork.x + base.artwork.width / 2,
+        inkGap,
+        base.artwork.y + base.artwork.height / 2,
+      );
+      baseArtworkPlane = plane;
+      scene.add(plane);
+    }
   }
 
   renderer.render(scene, camera);
@@ -231,6 +263,11 @@ export async function generateMockup3dPng(
     (backImagePlane.material as { dispose(): void }).dispose();
   }
   backTexture?.dispose();
+  if (baseArtworkPlane) {
+    baseArtworkPlane.geometry.dispose();
+    (baseArtworkPlane.material as { dispose(): void }).dispose();
+  }
+  baseArtworkTexture?.dispose();
   renderer.dispose();
 
   return dataUrl;

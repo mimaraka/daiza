@@ -8,17 +8,21 @@
 // 「ImageBitmap → PNG バイト列 / data URL」の変換だけをこのモジュールへ隔離する。
 // これにより各生成器は「すでに PNG になったもの」を受け取るだけで済む。
 
-/** ImageBitmap を原寸の 2D canvas へ描き直す。α はそのまま保たれる。 */
-function drawToCanvas(bitmap: ImageBitmap): HTMLCanvasElement {
+/**
+ * ImageBitmap を 2D canvas へ描き直す。α はそのまま保たれる。
+ * maxSize を渡すと長辺がそれ以下になるよう縮小する（表示用の小さな画像向け。既定は原寸）。
+ */
+function drawToCanvas(bitmap: ImageBitmap, maxSize = Number.POSITIVE_INFINITY): HTMLCanvasElement {
+  const scale = Math.min(1, maxSize / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('canvas の 2D コンテキストを取得できませんでした。');
   }
-  ctx.drawImage(bitmap, 0, 0);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
 
   return canvas;
 }
@@ -42,8 +46,11 @@ export async function bitmapToPngBytes(bitmap: ImageBitmap): Promise<Uint8Array>
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-/** 絵柄を PNG の data URL にする。SVG の <image href> 用。 */
-export function bitmapToPngDataUrl(bitmap: ImageBitmap): string {
+/**
+ * 絵柄を PNG の data URL にする。SVG の <image href> 用。
+ * maxSize は表示専用（上面図インセット等）で長辺を抑えるときだけ渡す。エクスポートは原寸。
+ */
+export function bitmapToPngDataUrl(bitmap: ImageBitmap, maxSize?: number): string {
   // SVG は文字列なので data URL が要る。canvas から直接 base64 化できる toDataURL を使う。
-  return drawToCanvas(bitmap).toDataURL('image/png');
+  return drawToCanvas(bitmap, maxSize).toDataURL('image/png');
 }

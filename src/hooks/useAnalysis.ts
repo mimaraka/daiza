@@ -27,16 +27,24 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { AnalysisWorkerRequest, AnalysisWorkerResponse } from '@/analysis/analysis.worker';
 import {
+  createBaseCutlineMemo,
+  type BaseCutlineMemo,
+  type BaseImageAnalysis,
+} from '@/analysis/baseCutline';
+import {
   analyzeImage,
   createCutlineMemo,
   runAnalysis,
+  type BaseShapeInput,
   type CutlineMemo,
   type ImageAnalysis,
 } from '@/analysis/pipeline';
 import type { AppStateActions } from '@/hooks/useAppState';
 import { toUnexpectedError } from '@/model/errors';
-import { takePixels } from '@/model/pixelStore';
+import { takeBasePixels, takePixels } from '@/model/pixelStore';
 import type { AppState } from '@/model/state';
+import type { BaseShapeRef, BaseShapeSource } from '@/model/types';
+import { extractAlphaPlane } from '@/utils/image';
 
 /**
  * パラメータ変更を第 2 相要求へ束ねるデバウンス幅(ms)。
@@ -58,6 +66,26 @@ interface Phase1Local {
   forId: number;
   value: ImageAnalysis;
   memo: CutlineMemo;
+}
+
+/** Worker 非対応環境向け：メインスレッドで保持する台座 PNG の α プレーンとメモ。 */
+interface BaseLocal {
+  imageId: number;
+  analysis: BaseImageAnalysis;
+  memo: BaseCutlineMemo;
+}
+
+/**
+ * 台座形状ソースを Worker へ送る参照へ写す。PNG は画素を Worker 内に持つので id だけを送り、
+ * ImageBitmap を要求ごとに構造化クローンしない。
+ */
+function toBaseShapeRef(source: BaseShapeSource | null): BaseShapeRef | null {
+  if (!source) {
+    return null;
+  }
+  return source.kind === 'svg'
+    ? { kind: 'svg', outline: source.outline }
+    : { kind: 'png', imageId: source.imageId };
 }
 
 /**
@@ -91,6 +119,10 @@ export function useAnalysis(state: AppState, actions: AppStateActions): void {
   const paramsRequestIdRef = useRef(0);
   // 直近に Worker へ投げた画像 id。restore による参照変化で第 1 相を再投入しないための番兵。
   const lastPostedIdRef = useRef<number | null>(null);
+  // 直近に送った台座 PNG の id（画素は 1 回きりの取り出しなので再送しないための番兵）。
+  const lastPostedBaseIdRef = useRef<number | null>(null);
+  // フォールバック（Worker 非対応）時のみ使う台座 PNG の α プレーン。
+  const baseLocalRef = useRef<BaseLocal | null>(null);
 
   // Worker の生成と応答処理（マウント時 1 回）。第 1 相応答では完了フラグを立て、
   // 第 2 相応答では結果／エラーを確定する。
@@ -222,6 +254,51 @@ export function useAnalysis(state: AppState, actions: AppStateActions): void {
     worker.postMessage(request, [buffer]);
   }, [image, actions]);
 
+  // 台座の絵柄（任意形状 PNG）の投入：新しい PNG のときだけ画素を Worker へ転送する。
+  // 第 2 相の effect より前に宣言しておくことで、同じコミットで投入 → 解析要求の順になる
+  // （Worker はメッセージを送信順に処理するため、解析時には必ずキャッシュ済み）。
+  useEffect(() => {
+    if (!baseShapeSource || baseShapeSource.kind !== 'png') {
+      return;
+    }
+    const { imageId } = baseShapeSource;
+    if (imageId === lastPostedBaseIdRef.current) {
+      return;
+    }
+    lastPostedBaseIdRef.current = imageId;
+
+    const pixels = takeBasePixels(imageId);
+    if (!pixels) {
+      // 読み込みフローを経ていない異常系。解析側が「台座形状が利用できない」として表面化させる。
+      return;
+    }
+
+    const worker = workerRef.current;
+    if (!worker) {
+      // フォールバック：α プレーンだけをメインスレッドに保持する（RGBA は捨てる）。
+      baseLocalRef.current = {
+        imageId,
+        analysis: {
+          alpha: extractAlphaPlane(pixels),
+          width: pixels.width,
+          height: pixels.height,
+        },
+        memo: createBaseCutlineMemo(),
+      };
+      return;
+    }
+
+    const buffer = pixels.data.buffer;
+    const request: AnalysisWorkerRequest = {
+      type: 'setBaseImage',
+      baseImageId: imageId,
+      buffer,
+      width: pixels.width,
+      height: pixels.height,
+    };
+    worker.postMessage(request, [buffer]);
+  }, [baseShapeSource]);
+
   // 第 2 相：画像・第 1 相結果・パラメータが揃うたびにデバウンスして解析する。
   // 第 1 相確定やパラメータ変更で再実行される。
   useEffect(() => {
@@ -239,14 +316,14 @@ export function useAnalysis(state: AppState, actions: AppStateActions): void {
       const requestId = ++paramsRequestIdRef.current;
       const imageId = image.id;
       const params = parameters;
-      const source = baseShapeSource;
+      const baseShape = toBaseShapeRef(baseShapeSource);
       const timer = setTimeout(() => {
         const request: AnalysisWorkerRequest = {
           type: 'runAnalysis',
           requestId,
           imageId,
           params,
-          baseShapeSource: source,
+          baseShape,
         };
         worker.postMessage(request);
       }, PARAM_DEBOUNCE_MS);
@@ -264,12 +341,16 @@ export function useAnalysis(state: AppState, actions: AppStateActions): void {
         return;
       }
       try {
-        const outcome = runAnalysis(
-          phase1Local.value,
-          parameters,
-          baseShapeSource,
-          phase1Local.memo,
-        );
+        let baseShape: BaseShapeInput | null = null;
+        if (baseShapeSource?.kind === 'svg') {
+          baseShape = { kind: 'svg', outline: baseShapeSource.outline };
+        } else if (baseShapeSource?.kind === 'png') {
+          const local = baseLocalRef.current;
+          if (local && local.imageId === baseShapeSource.imageId) {
+            baseShape = { kind: 'png', image: local.analysis, memo: local.memo };
+          }
+        }
+        const outcome = runAnalysis(phase1Local.value, parameters, baseShape, phase1Local.memo);
         if (outcome.ok) {
           actionsRef.current.succeedAnalysis(outcome.result);
         } else {

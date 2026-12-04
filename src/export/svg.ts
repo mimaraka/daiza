@@ -16,7 +16,6 @@ import {
   EXPORT_COLORS,
   fmt,
   strokeWidthMm,
-  type ExportGeometry,
   type RectMm,
 } from '@/export/geometry';
 import type { AnalysisResult } from '@/model/types';
@@ -30,6 +29,11 @@ export interface SvgExportOptions {
    * とどめ、生成は呼び出し側（export/raster）に任せる。
    */
   imageHref?: string;
+  /**
+   * 台座の絵柄の data URL。imageHref と併せて指定し、解析結果に台座の絵柄の配置がある
+   * ときだけ台座の上面図へ重ねる。
+   */
+  baseImageHref?: string;
 }
 
 /** 矩形を SVG rect 要素文字列へ変換する。 */
@@ -38,8 +42,7 @@ function rectElement(rect: RectMm, attrs: string): string {
 }
 
 /** 絵柄画像を実寸で置く image 要素。カットラインと同じ mm 座標系にそのまま乗る。 */
-function imageElement(geometry: ExportGeometry, href: string): string {
-  const { image } = geometry;
+function imageElement(image: RectMm, href: string): string {
   return (
     `<image href="${href}" x="${fmt(image.x)}" y="${fmt(image.y)}" ` +
     `width="${fmt(image.width)}" height="${fmt(image.height)}" preserveAspectRatio="none" />`
@@ -53,7 +56,7 @@ function imageElement(geometry: ExportGeometry, href: string): string {
  * 渡した場合のみ絵柄画像を最背面に敷き、線データが絵柄の上に載った状態で出力する。
  */
 export function generateSvg(result: AnalysisResult, options: SvgExportOptions = {}): string {
-  const { imageHref } = options;
+  const { imageHref, baseImageHref } = options;
   const geometry = buildExportGeometry(result, { includeImage: imageHref !== undefined });
   const { viewBox } = geometry;
 
@@ -68,16 +71,10 @@ export function generateSvg(result: AnalysisResult, options: SvgExportOptions = 
   // 差込部は首部・ツメの 2 矩形。どちらも外形（カットライン）に含まれるが、加工時に
   // 差込部だと判別できるよう独立した矩形としても出力する。keychain モードでは存在しない。
   const neckEl = geometry.neck
-    ? rectElement(
-        geometry.neck,
-        `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`,
-      )
+    ? rectElement(geometry.neck, `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`)
     : '';
   const tabEl = geometry.tab
-    ? rectElement(
-        geometry.tab,
-        `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`,
-      )
+    ? rectElement(geometry.tab, `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`)
     : '';
   // 台座は「台座形状」で選んだ footprint の上面図。矩形以外（円・楕円・角丸・任意形状）も
   // カットラインと同じく曲線コマンドで出力する（footprint のパス表現をそのまま写す）。
@@ -87,10 +84,7 @@ export function generateSvg(result: AnalysisResult, options: SvgExportOptions = 
     : '';
   // 台座に切るスリット（差込口）。台座の内側に置かれるため、台座より後に描いて重ねる。
   const baseSlotEl = geometry.baseSlot
-    ? rectElement(
-        geometry.baseSlot,
-        `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`,
-      )
+    ? rectElement(geometry.baseSlot, `fill="none" stroke="${EXPORT_COLORS.slot}" ${strokeAttr}`)
     : '';
 
   // キーホルダー穴。内側の切り抜き線として contour より後に描く。
@@ -101,7 +95,10 @@ export function generateSvg(result: AnalysisResult, options: SvgExportOptions = 
   // 画像は線データに隠されないよう最背面（先頭）へ。fill/stroke の既定は g に持たせるが、
   // image はそれらの影響を受けないのでグループ内に置いて差し支えない。
   const elements = [
-    ...(imageHref !== undefined ? [imageElement(geometry, imageHref)] : []),
+    ...(imageHref !== undefined ? [imageElement(geometry.image, imageHref)] : []),
+    ...(imageHref !== undefined && baseImageHref !== undefined && geometry.baseImage
+      ? [imageElement(geometry.baseImage, baseImageHref)]
+      : []),
     contourEl,
     neckEl,
     tabEl,

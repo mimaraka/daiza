@@ -31,7 +31,12 @@ import {
   type KeychainScene3dGeometry,
   type Scene3dGeometry,
 } from '@/render/scene3d';
-import { buildArtworkTextures, buildBackTexture, inkAlphaTest } from '@/render/texture3d';
+import {
+  buildArtworkTextures,
+  buildBackTexture,
+  buildBaseArtworkTexture,
+  inkAlphaTest,
+} from '@/render/texture3d';
 import { tiltLimitDeg } from '@/render/tilt3d';
 import { formatAzimuth, normalizeAzimuth } from '@/utils/azimuth';
 import { clamp } from '@/utils/geometry';
@@ -65,9 +70,19 @@ export interface Preview3dProps {
   backImage: FigureImage | null;
   /** アクリル板の板厚(mm)。 */
   thicknessMm: number;
+  /** 台座に印刷する絵柄（任意形状 PNG）。解析結果に配置があるときだけ台座へ描く。 */
+  baseArtwork: ImageBitmap | null;
 }
 
-export default function Preview3d({ result, image, alphaThreshold, showBackPlate, backImage, thicknessMm }: Preview3dProps) {
+export default function Preview3d({
+  result,
+  image,
+  alphaThreshold,
+  showBackPlate,
+  backImage,
+  thicknessMm,
+  baseArtwork,
+}: Preview3dProps) {
   const { t } = useTranslation();
   const isKeychain = result.keychain != null;
 
@@ -96,10 +111,21 @@ export default function Preview3d({ result, image, alphaThreshold, showBackPlate
     () => (backImage ? buildBackTexture(backImage.bitmap) : null),
     [backImage],
   );
+  // 台座の絵柄。台座の幾何（配置・スリット）か絵柄が変わったときだけ作り直す。
+  const baseArtworkCanvas = useMemo(
+    () =>
+      !isKeychain && baseArtwork
+        ? buildBaseArtworkTexture(baseArtwork, (geometry as Scene3dGeometry).base)
+        : null,
+    [isKeychain, baseArtwork, geometry],
+  );
   const backImageSizeMm = useMemo(
     () =>
       backImage
-        ? { width: backImage.width * result.mmPerPixel, height: backImage.height * result.mmPerPixel }
+        ? {
+            width: backImage.width * result.mmPerPixel,
+            height: backImage.height * result.mmPerPixel,
+          }
         : null,
     [backImage, result.mmPerPixel],
   );
@@ -247,6 +273,7 @@ export default function Preview3d({ result, image, alphaThreshold, showBackPlate
                 showBackPlate={showBackPlate}
                 backTextureCanvas={backTextureCanvas}
                 backImageSizeMm={backImageSizeMm}
+                baseArtworkCanvas={baseArtworkCanvas}
                 floorImage={floor.image}
                 floorGrid={floorGrid}
                 resetToken={resetToken}
@@ -368,7 +395,9 @@ export default function Preview3d({ result, image, alphaThreshold, showBackPlate
                     variant="ghost"
                     size="sm"
                     className="h-6 px-2 text-[11px]"
-                    onClick={() => setTiltAzimuthDeg(normalizeAzimuth(baseTilt?.tilt.worstAzimuthDeg ?? 0))}
+                    onClick={() =>
+                      setTiltAzimuthDeg(normalizeAzimuth(baseTilt?.tilt.worstAzimuthDeg ?? 0))
+                    }
                   >
                     {t('preview3d.worstAzimuth')}
                   </Button>

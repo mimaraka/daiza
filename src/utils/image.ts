@@ -124,3 +124,35 @@ export function opaqueRowRange(mask: Uint8Array, width: number, height: number):
   }
   return minY < 0 ? null : { minY, maxY };
 }
+
+/** 不透明画素の列範囲（左端・右端の列 X）。 */
+export interface ColumnRange {
+  minX: number;
+  maxX: number;
+}
+
+/**
+ * α マスクから不透明領域の左端・右端の列を求める。存在しなければ null。
+ *
+ * 台座の絵柄（任意形状 PNG）は**台座幅**を基準にスケールするため、フィギュアの
+ * [[opaqueRowRange]]（高さ基準）に対応する横方向の版。透明余白の量で実寸が変わらないよう、
+ * 画像幅ではなくこの範囲を使う。
+ */
+export function opaqueColumnRange(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+): ColumnRange | null {
+  let minX = width;
+  let maxX = -1;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (mask[row + x] === 1) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  return maxX < 0 ? null : { minX, maxX };
+}

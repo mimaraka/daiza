@@ -50,6 +50,11 @@ export const th: Record<TranslationKey, string> = {
   'leftPanel.baseShapeSource': 'แหล่งรูปทรงฐาน',
   'leftPanel.loadBaseShapeSource': 'โหลด PNG / SVG',
   'leftPanel.baseShapeNotLoaded': 'ยังไม่ได้โหลด (ต้องโหลดแหล่งที่มาก่อนจึงจะคำนวณฐานได้)',
+  'leftPanel.baseShapeSourceHintSvg':
+    'ปรับขนาดเส้นทาง SVG ให้เท่ากับความกว้าง × ความลึกของฐานเพื่อใช้เป็นเส้นรอบรูป',
+  'leftPanel.basePrintArtwork': 'พิมพ์ลวดลายบนฐาน',
+  'leftPanel.baseArtworkCutline': 'เส้นตัดของฐาน',
+  'leftPanel.baseWidthArtwork': 'ความกว้างฐาน (ความลึกเป็นไปตามสัดส่วนของลวดลาย)',
   'leftPanel.baseWidth': 'ความกว้างฐาน',
   'leftPanel.baseWidthEllipse': 'ความกว้างฐาน (เส้นผ่านซ้าย-ขวา)',
   'leftPanel.baseDepth': 'ความลึกฐาน',
@@ -80,6 +85,7 @@ export const th: Record<TranslationKey, string> = {
   'result.baseShape': 'รูปทรงฐาน',
   'result.baseWidth': 'ความกว้างฐาน',
   'result.baseDepth': 'ความลึกฐาน',
+  'result.baseArtworkDpi': 'ความละเอียดลวดลายฐาน',
   'result.tippingAngleLeft': 'มุมล้ม (ซ้าย)',
   'result.tippingAngleRight': 'มุมล้ม (ขวา)',
   'result.tippingAngleFront': 'มุมล้ม (หน้า)',
@@ -164,9 +170,11 @@ export const th: Record<TranslationKey, string> = {
   'errors.baseShapeUnsupported': 'ไฟล์ไม่รองรับ โปรดเลือก PNG หรือ SVG สำหรับรูปทรงฐาน',
   'errors.baseShapeDecodeFailed': 'โหลดไฟล์ไม่สำเร็จ โปรดตรวจสอบว่าไฟล์ไม่เสียหาย',
   'errors.baseShapeEmptyPng':
-    'ไม่สามารถแยกเส้นรอบรูปทรงฐานได้ โปรดเลือก PNG ที่มีบริเวณไม่โปร่งใส (α>127)',
+    'ไม่พบบริเวณที่ไม่โปร่งใสในลวดลายฐาน โปรดลดค่าเกณฑ์อัลฟาของฐาน หรือเลือก PNG ที่มีบริเวณไม่โปร่งใส',
   'errors.baseShapeEmptySvg':
     'ไม่สามารถแยกเส้นรอบรูปทรงฐานได้ โปรดเลือก SVG ที่มีเส้นทางปิด (หรือ rect / circle / ellipse / polygon)',
+  'errors.baseScaleFailed':
+    'ความกว้างฐานน้อยเกินไป สำหรับฐานรูปทรงอิสระ (PNG) ความกว้างฐานคือความกว้างทั้งหมดของลวดลายรวมระยะขอบเส้นตัดซ้ายและขวา โปรดระบุค่าที่มากกว่าระยะขอบเส้นตัดของฐาน × 2',
   'errors.baseShapeFailed':
     'รูปทรงฐานไม่พร้อมใช้งาน หากใช้รูปทรงกำหนดเอง โปรดโหลดแหล่งรูปทรงฐาน (PNG / SVG) และตรวจสอบขนาด',
   'errors.unexpectedError': 'เกิดข้อผิดพลาดที่ไม่คาดคิด ลองใช้ภาพอื่นหรือโหลดหน้าใหม่',

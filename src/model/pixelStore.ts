@@ -32,3 +32,27 @@ export function takePixels(imageId: number): ImageData | null {
   store.delete(imageId);
   return pixels;
 }
+
+/**
+ * 台座の絵柄（任意形状 PNG）の解析用ピクセル。
+ *
+ * フィギュア画像とは採番が独立している（BaseShapePngSource.imageId）ため、鍵の衝突を避けて
+ * 別の Map に持つ。受け渡しの規約（預ける → useAnalysis が 1 回だけ取り出して Worker へ転送）は
+ * フィギュア画像と同じ。
+ */
+const baseStore = new Map<number, ImageData>();
+
+/** 台座 PNG の解析用ピクセルを預ける（analysis/baseShapeSource が呼ぶ）。 */
+export function depositBasePixels(imageId: number, imageData: ImageData): void {
+  baseStore.set(imageId, imageData);
+}
+
+/** 台座 PNG の解析用ピクセルを取り出す（1 回きり）。無ければ null。 */
+export function takeBasePixels(imageId: number): ImageData | null {
+  const pixels = baseStore.get(imageId);
+  if (!pixels) {
+    return null;
+  }
+  baseStore.delete(imageId);
+  return pixels;
+}

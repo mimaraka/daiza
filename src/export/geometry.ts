@@ -88,6 +88,11 @@ export interface ExportGeometry {
   hole?: { center: Point; radius: number };
   /** 絵柄画像を実寸で置く矩形（mm）。画像は解析と同じ左上原点なので常に原点始まり。 */
   image: RectMm;
+  /**
+   * 台座の絵柄（任意形状 PNG・印刷 ON）を置く矩形（mm）。台座の上面図と同じ写像で置くので、
+   * 台座 footprint の外形と絵柄の位置関係は解析・プレビューと一致する。baseFigure のみ。
+   */
+  baseImage?: RectMm;
   /** 全要素を包む外接矩形に余白を足した領域（mm）。 */
   viewBox: RectMm;
 }
@@ -190,6 +195,15 @@ export function buildExportGeometry(
     },
   };
 
+  const baseArtwork = base.footprint.artwork;
+  const baseImageRect: RectMm | undefined = baseArtwork
+    ? {
+        ...toBaseMm({ x: baseArtwork.rect.x, y: baseArtwork.rect.y }),
+        width: baseArtwork.rect.width,
+        height: baseArtwork.rect.height,
+      }
+    : undefined;
+
   const slitCenterYMm = baseOriginYMm + slot.depthOffsetMm;
   const baseSlotRect: RectMm = {
     x: slot.centerXMm - slot.widthMm / 2,
@@ -203,6 +217,7 @@ export function buildExportGeometry(
     tabRect,
     baseFootprint.bounds,
     ...(options.includeImage ? [imageRect] : []),
+    ...(options.includeImage && baseImageRect ? [baseImageRect] : []),
   ];
 
   return {
@@ -213,6 +228,7 @@ export function buildExportGeometry(
     base: baseFootprint,
     baseSlot: baseSlotRect,
     image: imageRect,
+    ...(baseImageRect ? { baseImage: baseImageRect } : {}),
     viewBox: computeViewBox(contourMm, bounds),
   };
 }

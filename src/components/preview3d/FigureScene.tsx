@@ -29,14 +29,7 @@ import {
   CuboidCollider,
   type RapierRigidBody,
 } from '@react-three/rapier';
-import {
-  BufferGeometry,
-  DoubleSide,
-  FrontSide,
-  Quaternion,
-  Vector3,
-  type Group,
-} from 'three';
+import { BufferGeometry, DoubleSide, FrontSide, Quaternion, Vector3, type Group } from 'three';
 
 import { Floor } from '@/components/preview3d/Floor';
 import {
@@ -110,6 +103,11 @@ export interface FigureSceneProps {
   backTextureCanvas: HTMLCanvasElement | null;
   /** 背面画像の実寸(mm)。null なら画像を貼らない。 */
   backImageSizeMm: Size | null;
+  /**
+   * 台座の絵柄（render/texture3d の buildBaseArtworkTexture）。null なら無地の台座。
+   * 配置は geometry.base.artwork が持つ。
+   */
+  baseArtworkCanvas: HTMLCanvasElement | null;
   /** 床へ貼るテクスチャ画像。null なら無地の床。 */
   floorImage: ImageBitmap | null;
   /** 床に実寸グリッドを表示するか。 */
@@ -135,6 +133,7 @@ export function FigureScene({
   showBackPlate,
   backTextureCanvas,
   backImageSizeMm,
+  baseArtworkCanvas,
   floorImage,
   floorGrid,
   resetToken,
@@ -159,7 +158,12 @@ export function FigureScene({
   useEffect(() => () => baseGeometry.dispose(), [baseGeometry]);
   useEffect(() => () => artworkTexture.dispose(), [artworkTexture]);
   useEffect(() => () => whiteTexture.dispose(), [whiteTexture]);
+  const baseArtworkTexture = useMemo(
+    () => (baseArtworkCanvas ? buildTexture(baseArtworkCanvas) : null),
+    [baseArtworkCanvas],
+  );
   useEffect(() => () => backTexture?.dispose(), [backTexture]);
+  useEffect(() => () => baseArtworkTexture?.dispose(), [baseArtworkTexture]);
 
   // 板の裏面（奥）の Z。印刷レイヤはここからさらに奥へ 2 枚重ねる。
   const plateBackZ = plate.centerZMm - plate.thicknessMm / 2;
@@ -197,11 +201,30 @@ export function FigureScene({
   // これによりメッシュ・コライダーの不要な更新を防ぐ。
   const gravity = useMemo(() => [0, -GRAVITY_MM_PER_SEC2, 0] as [number, number, number], []);
   const baseMeshRotation = useMemo(() => [-Math.PI / 2, 0, 0] as [number, number, number], []);
-  const plateMeshPosition = useMemo(() => [0, 0, plateBackZ] as [number, number, number], [plateBackZ]);
+  const plateMeshPosition = useMemo(
+    () => [0, 0, plateBackZ] as [number, number, number],
+    [plateBackZ],
+  );
   // 白版・背面板・背面画像が同じ深度を夺い合わないよう、INK_GAP 刻みで奥へずらす。
   const backPlatePosition = useMemo(
     () => [0, 0, plateBackZ - INK_GAP_MM * 3 - plate.thicknessMm] as [number, number, number],
     [plateBackZ, plate.thicknessMm],
+  );
+  // 台座の絵柄平面：台座の底面のすぐ上（アクリルの内側）に水平に寝かせる。実物の台座印刷は
+  // 底面側に刷って上からアクリル越しに見せるのが一般的で、それを再現する。底面より下へ置くと
+  // 床（Y=0）に隠れるため、内側へ INK_GAP だけ持ち上げる。平面は XY なので −90° 倒して上向きに
+  // する（ローカル +Y → 世界 −Z ＝ 奥。PNG の上辺 = 後端と一致する）。
+  const baseArtworkRect = base.artwork;
+  const baseArtworkPosition = useMemo(
+    () =>
+      baseArtworkRect
+        ? ([
+            baseArtworkRect.x + baseArtworkRect.width / 2,
+            INK_GAP_MM,
+            baseArtworkRect.y + baseArtworkRect.height / 2,
+          ] as [number, number, number])
+        : null,
+    [baseArtworkRect],
   );
   const floorColliderArgs = useMemo(() => [1000, 0.1, 1000] as [number, number, number], []);
   const floorColliderPosition = useMemo(() => [0, -0.1, 0] as [number, number, number], []);
@@ -266,6 +289,20 @@ export function FigureScene({
               <AcrylicMaterial thicknessMm={base.thicknessMm} />
             )}
           </mesh>
+
+          {/* 台座の絵柄（白版と合成済み・α 2 値）。上からアクリル越しに見える。 */}
+          {baseArtworkTexture && baseArtworkRect && baseArtworkPosition && (
+            <mesh position={baseArtworkPosition} rotation={baseMeshRotation}>
+              <planeGeometry args={[baseArtworkRect.width, baseArtworkRect.height]} />
+              <meshStandardMaterial
+                map={baseArtworkTexture}
+                alphaTest={0.5}
+                side={FrontSide}
+                roughness={0.9}
+                metalness={0}
+              />
+            </mesh>
+          )}
 
           {/* アクリル板 + 印刷レイヤ。分解時はこの group ごと上へ抜ける。 */}
           <ExplodeGroup liftMm={explodeLiftMm} exploded={exploded}>
@@ -494,7 +531,9 @@ function PhysicsFigure({
 
       const shouldFreeze =
         dropTimeRef.current >= MAX_DROP_TIME_SEC ||
-        (speed < REST_SPEED_THRESHOLD && angSpeed < REST_ANGULAR_SPEED_THRESHOLD && restFramesRef.current + 1 >= REST_FRAMES);
+        (speed < REST_SPEED_THRESHOLD &&
+          angSpeed < REST_ANGULAR_SPEED_THRESHOLD &&
+          restFramesRef.current + 1 >= REST_FRAMES);
 
       if (shouldFreeze) {
         landedReportedRef.current = true;
@@ -566,13 +605,7 @@ function hullArgs(geometry: BufferGeometry): [Float32Array] {
  * transmission（透過）で背後を屈折させ、環境マップの映り込みと弱い減衰色で「厚みのある
  * 透明樹脂」に見せる。thickness は減衰計算に使う実寸の厚み(mm)なので、板厚をそのまま渡す。
  */
-function AcrylicMaterial({
-  thicknessMm,
-  side,
-}: {
-  thicknessMm: number;
-  side?: 0 | 1 | 2;
-}) {
+function AcrylicMaterial({ thicknessMm, side }: { thicknessMm: number; side?: 0 | 1 | 2 }) {
   return (
     <meshPhysicalMaterial
       color="#ffffff"
