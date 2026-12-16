@@ -16,6 +16,8 @@ import { ResultPanel } from '@/components/ResultPanel';
 import { generateAi } from '@/export/ai';
 import { generateMockup2dPng } from '@/export/mockup2d';
 import { generateMockup3dPng } from '@/export/mockup3d';
+import { generatePsdFiles } from '@/export/psd';
+import { buildPsdLayouts, type PsdDocumentLayout } from '@/export/psdLayout';
 import { bitmapToPngBytes, bitmapToPngDataUrl } from '@/export/raster';
 import { generateSvg } from '@/export/svg';
 import { useAnalysis } from '@/hooks/useAnalysis';
@@ -49,6 +51,15 @@ function downloadDataUrl(dataUrl: string, fileName: string): void {
 function exportFileName(imageFileName: string, extension: string): string {
   const base = imageFileName.replace(/\.[^./\\]+$/, '');
   return `${base || 'daiza'}.${extension}`;
+}
+
+/**
+ * PSD のファイル名。1 枚に面付けしたときは画像名そのまま、台座を別ファイルに分けたときは
+ * -figure / -base を付けて区別する。
+ */
+function exportPsdFileName(imageFileName: string, part: PsdDocumentLayout['part']): string {
+  const base = imageFileName.replace(/\.[^./\\]+$/, '') || 'daiza';
+  return part === 'combined' ? `${base}.psd` : `${base}-${part}.psd`;
 }
 
 /** モックアップ PNG 用のファイル名（suffix: mockup2d / mockup3d など）。 */
@@ -166,6 +177,8 @@ function App() {
 
   // SVG は線データのみが既定。絵柄が要るときだけ画像を埋め込む（ファイルは重くなる）。
   const [embedImageInSvg, setEmbedImageInSvg] = useState(false);
+  // PSD で台座を別ファイルに分けるか（既定は 1 枚に面付け）。
+  const [separateBaseInPsd, setSeparateBaseInPsd] = useState(false);
   // .ai は PDF 生成と画像の PNG 化を伴い、大きな画像では体感できる時間がかかる。
   // 生成中はボタンを止め、二重実行を防ぐ。
   const [exporting, setExporting] = useState(false);
@@ -226,6 +239,37 @@ function App() {
       }
     })();
   }, [result, image, baseArtwork, actions]);
+
+  // PSD はフィギュアの入力画像の解像度で作るラスタ文書。カットライン等は保存パスとして埋め込む。
+  // ag-psd を dynamic import し、大きな画像では描画・圧縮に時間がかかるため非同期で生成する。
+  const handleExportPsd = useCallback(() => {
+    if (!result || !image) {
+      return;
+    }
+    setExporting(true);
+    void (async () => {
+      try {
+        const layouts = buildPsdLayouts(result, {
+          separateBase: separateBaseInPsd,
+          alphaThreshold: parameters.alphaThreshold,
+        });
+        const files = await generatePsdFiles(layouts, {
+          figure: image.bitmap,
+          baseArtwork: baseArtwork,
+        });
+        for (const file of files) {
+          downloadBlob(
+            new Blob([file.bytes as BlobPart], { type: 'image/vnd.adobe.photoshop' }),
+            exportPsdFileName(image.fileName, file.part),
+          );
+        }
+      } catch (cause) {
+        actions.failAnalysis(toUnexpectedError(cause));
+      } finally {
+        setExporting(false);
+      }
+    })();
+  }, [result, image, baseArtwork, separateBaseInPsd, parameters.alphaThreshold, actions]);
 
   // 2D 広告用モックアップ：前面図を商品写真風に仕上げた透過 PNG。
   const handleExportMockup2d = useCallback(() => {
@@ -361,11 +405,15 @@ function App() {
           <ExportPanel
             embedImageInSvg={embedImageInSvg}
             onEmbedImageInSvgChange={setEmbedImageInSvg}
+            separateBaseInPsd={separateBaseInPsd}
+            onSeparateBaseInPsdChange={setSeparateBaseInPsd}
+            hasBase={parameters.designMode === 'baseFigure'}
             exporting={exporting}
             {...(result
               ? {
                   onExportSvg: handleExportSvg,
                   onExportAi: handleExportAi,
+                  onExportPsd: handleExportPsd,
                   onExportMockup2d: handleExportMockup2d,
                   onExportMockup3d: handleExportMockup3d,
                 }

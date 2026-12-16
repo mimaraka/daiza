@@ -100,6 +100,8 @@ export const en = {
   'exportPanel.exportSvg': 'SVG file (.svg)',
   'exportPanel.embedImage': 'Include artwork image in SVG',
   'exportPanel.exportAi': 'Illustrator document (.ai)',
+  'exportPanel.exportPsd': 'Photoshop document (.psd)',
+  'exportPanel.separateBaseInPsd': 'Save the base as a separate PSD',
   'exportPanel.exportMockup2d': '2D mockup (.png)',
   'exportPanel.exportMockup3d': '3D mockup (.png)',
 

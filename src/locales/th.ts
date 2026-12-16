@@ -99,6 +99,8 @@ export const th: Record<TranslationKey, string> = {
   'exportPanel.exportSvg': 'ไฟล์ SVG (.svg)',
   'exportPanel.embedImage': 'รวมภาพ artwork ใน SVG',
   'exportPanel.exportAi': 'เอกสาร Illustrator (.ai)',
+  'exportPanel.exportPsd': 'เอกสาร Photoshop (.psd)',
+  'exportPanel.separateBaseInPsd': 'แยกฐานเป็นไฟล์ PSD อีกไฟล์',
   'exportPanel.exportMockup2d': 'ม็อกอัป 2D (.png)',
   'exportPanel.exportMockup3d': 'ม็อกอัป 3D (.png)',
 
