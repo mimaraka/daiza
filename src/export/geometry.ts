@@ -12,8 +12,11 @@ import { slotJunctionCorners } from '@/analysis/slot';
 import type { AnalysisResult, Point } from '@/model/types';
 import { mapCurve, type ClosedCurve } from '@/utils/curve';
 
-/** 図形を配置する余白(mm)。外接矩形の外周に取り、線が縁で切れないようにする。 */
-const MARGIN_MM = 5;
+/**
+ * 図形を配置する余白(mm)。外接矩形の外周に取り、線が縁で切れないようにする。
+ * PSD（export/psdLayout）も同じ余白でキャンバスを取るため公開する。
+ */
+export const MARGIN_MM = 5;
 
 /**
  * 要素の描き分けに使う色。レーザー加工などで各要素を判別しやすいよう色分けする

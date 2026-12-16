@@ -98,6 +98,8 @@ export const ja: Record<TranslationKey, string> = {
   'exportPanel.exportSvg': 'SVGファイル (.svg)',
   'exportPanel.embedImage': 'SVGに絵柄画像を含める',
   'exportPanel.exportAi': 'Illustrator ドキュメント (.ai)',
+  'exportPanel.exportPsd': 'Photoshop ドキュメント (.psd)',
+  'exportPanel.separateBaseInPsd': 'PSDで台座を別ファイルにする',
   'exportPanel.exportMockup2d': '2Dモックアップ (.png)',
   'exportPanel.exportMockup3d': '3Dモックアップ (.png)',
 

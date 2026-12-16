@@ -1,6 +1,6 @@
 // エクスポート操作パネル。
 //
-// 解析結果を成果物（実寸座標系の SVG / Adobe Illustrator ドキュメント）として書き出す
+// 解析結果を成果物（実寸座標系の SVG / Adobe Illustrator ドキュメント / Photoshop ドキュメント）として書き出す
 // 操作だけを持つ。解析結果があって初めて意味を持つ操作なので、右列の解析結果パネルの
 // 直下に置く。状態は保持せず、生成・ダウンロードは上位（App）に委ねる presentational
 // コンポーネント。
@@ -18,6 +18,8 @@ export interface ExportPanelProps {
   onExportSvg?: () => void;
   /** Illustrator（.ai）エクスポートを要求する。結果が無い場合は未指定で無効化される。 */
   onExportAi?: () => void;
+  /** Photoshop（.psd）エクスポートを要求する。結果が無い場合は未指定で無効化される。 */
+  onExportPsd?: () => void;
   /** 2D 広告用モックアップ PNG をエクスポートする。結果が無い場合は未指定で無効化される。 */
   onExportMockup2d?: () => void;
   /** 3D 広告用モックアップ PNG をエクスポートする。結果が無い場合は未指定で無効化される。 */
@@ -25,6 +27,11 @@ export interface ExportPanelProps {
   /** SVG に絵柄画像を埋め込むか（.ai は常に埋め込むため対象外）。 */
   embedImageInSvg: boolean;
   onEmbedImageInSvgChange: (value: boolean) => void;
+  /** PSD で台座を別ファイルに分けるか。 */
+  separateBaseInPsd: boolean;
+  onSeparateBaseInPsdChange: (value: boolean) => void;
+  /** 台座がある（台座設計モード）か。無ければ「台座を別ファイル」は意味を持たないので無効化する。 */
+  hasBase: boolean;
   /** 生成中。大きな画像では PNG 化に時間がかかるため、その間は操作を止める。 */
   exporting?: boolean;
 }
@@ -32,10 +39,14 @@ export interface ExportPanelProps {
 export function ExportPanel({
   onExportSvg,
   onExportAi,
+  onExportPsd,
   onExportMockup2d,
   onExportMockup3d,
   embedImageInSvg,
   onEmbedImageInSvgChange,
+  separateBaseInPsd,
+  onSeparateBaseInPsdChange,
+  hasBase,
   exporting = false,
 }: ExportPanelProps) {
   const { t } = useTranslation();
@@ -81,6 +92,32 @@ export function ExportPanel({
           <Download />
           {t('exportPanel.exportAi')}
         </Button>
+
+        {/* .psd はフィギュアの入力画像の解像度で作るラスタ文書。線データは保存パスとして入る。 */}
+        <Button
+          type="button"
+          variant="secondary"
+          className="w-full"
+          disabled={!onExportPsd || exporting}
+          onClick={onExportPsd}
+        >
+          <Download />
+          {t('exportPanel.exportPsd')}
+        </Button>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="separate-base-in-psd"
+            checked={separateBaseInPsd}
+            onCheckedChange={(checked) => onSeparateBaseInPsdChange(checked === true)}
+            disabled={exporting || !hasBase}
+          />
+          <Label
+            htmlFor="separate-base-in-psd"
+            className="text-muted-foreground text-sm font-normal"
+          >
+            {t('exportPanel.separateBaseInPsd')}
+          </Label>
+        </div>
 
         {/* 広告用モックアップ PNG（2D / 3D）。背景透過でそのまま合成できる。 */}
         <Button

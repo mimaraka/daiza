@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## プロジェクト状態
 
-**一通り実装済み**（PNG読み込み → 解析 → 2D/3Dプレビュー → SVG / Illustrator(.ai) エクスポート。台座形状は矩形・角丸・円・楕円・正多角形・任意形状に対応）。残っているのは `docs/TODO.md` のとおり、(1) ブラウザ・Illustrator 実機での目視確認、(2) 超巨大画像向けの解析解像度上限（任意・既定OFF。実機で問題が出たら着手）、(3) 将来拡張のバックログ。実装を進める際は必ず `docs/SPEC.md` を正典（source of truth）、`docs/TODO.md` を残タスク表として参照すること。以下はSPECの要点と実装上の勘所を、コード全体を読まずに把握できるよう要約したもの。
+**一通り実装済み**（PNG読み込み → 解析 → 2D/3Dプレビュー → SVG / Illustrator(.ai) / Photoshop(.psd) エクスポート。台座形状は矩形・角丸・円・楕円・正多角形・任意形状に対応）。残っているのは `docs/TODO.md` のとおり、(1) ブラウザ・Illustrator 実機での目視確認、(2) 超巨大画像向けの解析解像度上限（任意・既定OFF。実機で問題が出たら着手）、(3) 将来拡張のバックログ。実装を進める際は必ず `docs/SPEC.md` を正典（source of truth）、`docs/TODO.md` を残タスク表として参照すること。以下はSPECの要点と実装上の勘所を、コード全体を読まずに把握できるよう要約したもの。
 
 備考: `npm create vite` は使わず手動スキャフォールド。ESLint 10 のフラットコンフィグでは `eslint-plugin-react-hooks` の `recommended-latest` が `plugins` を文字列配列で返し無効になるため、`eslint.config.js` ではプラグインをオブジェクトで自前登録しルールのみ取り込んでいる。TypeScript は typescript-eslint 対応のため 5.9 系に固定（`latest` だと 7 系が入り非対応）。
 
@@ -25,6 +25,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 画像処理：Canvas `ImageData`（解析は Web Worker 上で実行）
 - 幾何計算：`polygon-clipping`（union / simplify）。EDT・輪郭追跡・平滑化・曲線補完は自前実装（`analysis/`・`utils/curve`）
 - `.ai` エクスポート：`pdf-lib`（PDFを生成して `.ai` として書き出す。これも dynamic import）
+- `.psd` エクスポート：`ag-psd`（dynamic import）。解像度はフィギュア入力画像に合わせ（リサンプルなし）、線データは保存パスとして埋め込む。レイヤ名等の体裁は `export/psdLayout` の `PsdProfile` に集約（印刷所別フォーマットへの拡張口）
 
 SPECが「利用可」とする `gl-matrix` / `martinez-polygon-clipping` は使っていない。
 
@@ -55,6 +56,7 @@ src/
   render/         overlay, simulation, ruler, scene3d, topView … 描画モデル（純粋）
                   texture3d                                   … 絵柄／白版・床タイルのテクスチャ（DOM 依存）
   export/         geometry, svg, ai, raster                   … 実寸(mm)座標系でSVG / Illustrator(.ai)生成
+                  psdLayout（純粋）, psd（canvas + ag-psd）     … Photoshop(.psd)生成
   model/          state.ts（reducer）, types.ts, errors.ts, pixelStore.ts
   hooks/          useAnalysis（解析パイプラインの駆動）, useAppState, useViewport
   utils/          geometry.ts, image.ts, curve.ts
