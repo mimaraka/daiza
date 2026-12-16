@@ -23,13 +23,21 @@ import {
   type PsdVectorElement,
   type RectPx,
 } from '@/export/psdLayout';
-import { alphaCutoff } from '@/utils/image';
+import { createCanvas, whitePlateCanvas } from '@/export/raster';
 import { curvePathData } from '@/utils/curve';
 
 /** 絵柄の画素の出どころ。台座の絵柄はレイアウトに配置があるときだけ使う。 */
 export interface PsdSources {
   figure: ImageBitmap;
   baseArtwork?: ImageBitmap | null;
+}
+
+/** 絵柄・白版のどちらをレイヤとして書き出すか（export/settings の共通設定から渡す）。 */
+export interface PsdRasterOptions {
+  includeArtwork: boolean;
+  includeWhitePlate: boolean;
+  /** 白版を塗る色（#rrggbb）。 */
+  whitePlateColor: string;
 }
 
 /** 生成した PSD 1 ファイル。 */
@@ -43,20 +51,6 @@ interface PlacedCanvas {
   left: number;
   top: number;
   canvas: HTMLCanvasElement;
-}
-
-function createCanvas(
-  width: number,
-  height: number,
-): [HTMLCanvasElement, CanvasRenderingContext2D] {
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, width);
-  canvas.height = Math.max(1, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('canvas の 2D コンテキストを取得できませんでした。');
-  }
-  return [canvas, ctx];
 }
 
 /**
@@ -91,34 +85,9 @@ function drawSource(bitmap: ImageBitmap, raster: PsdRasterPlacement): PlacedCanv
   return { left, top, canvas };
 }
 
-/**
- * 絵柄の不透明領域（解析と同じ判定：α > しきい値 × 255）を指定色で塗った白版を作る。
- * 中間 α は 2 値化で落ちるので、白版の縁は絵柄の芯に沿う（3D の白版と同じ規則）。
- */
+/** 絵柄から白版（不透明領域の塗り）を起こす。配置は絵柄と同じ。 */
 function whitePlateOf(source: PlacedCanvas, alphaThreshold: number, color: string): PlacedCanvas {
-  const { width, height } = source.canvas;
-  const sourceCtx = source.canvas.getContext('2d');
-  const [canvas, ctx] = createCanvas(width, height);
-  if (!sourceCtx) {
-    return { ...source, canvas };
-  }
-  const pixels = sourceCtx.getImageData(0, 0, width, height).data;
-  const mask = ctx.createImageData(width, height);
-  const cutoff = alphaCutoff(alphaThreshold);
-  const value = Number.parseInt(color.slice(1), 16);
-  const r = (value >> 16) & 0xff;
-  const g = (value >> 8) & 0xff;
-  const b = value & 0xff;
-  for (let i = 3; i < pixels.length; i += 4) {
-    if ((pixels[i] ?? 0) > cutoff) {
-      mask.data[i - 3] = r;
-      mask.data[i - 2] = g;
-      mask.data[i - 1] = b;
-      mask.data[i] = 255;
-    }
-  }
-  ctx.putImageData(mask, 0, 0);
-  return { left: source.left, top: source.top, canvas };
+  return { ...source, canvas: whitePlateCanvas(source.canvas, alphaThreshold, color) };
 }
 
 /** 複数の描画済み canvas を、それらを包む 1 枚へまとめる（後のものが前面）。 */
@@ -164,7 +133,12 @@ function vectorPaths(vector: PsdVectorElement): BezierPath[] {
 }
 
 /** レイアウト 1 つぶんの PSD を組み立てる。 */
-function buildPsd(layout: PsdDocumentLayout, sources: PsdSources, profile: PsdProfile): Psd {
+function buildPsd(
+  layout: PsdDocumentLayout,
+  sources: PsdSources,
+  profile: PsdProfile,
+  rasterOptions: PsdRasterOptions,
+): Psd {
   const layers = new Map<string, PlacedCanvas>();
 
   // 絵柄・白版：フィギュア／台座の絵柄を 1 枚ずつ描き、それぞれのしきい値で白版を起こしてから
@@ -175,26 +149,32 @@ function buildPsd(layout: PsdDocumentLayout, sources: PsdSources, profile: PsdPr
       return [];
     }
     const artwork = drawSource(bitmap, raster);
-    return [
-      { artwork, white: whitePlateOf(artwork, raster.alphaThreshold, profile.whitePlateColor) },
-    ];
+    // 白版は書き出さないときは起こさない（全画素の走査を省く）。
+    const white = rasterOptions.includeWhitePlate
+      ? whitePlateOf(artwork, raster.alphaThreshold, rasterOptions.whitePlateColor)
+      : artwork;
+    return [{ artwork, white }];
   });
   const bounds = rasterBounds(layout.rasters);
   if (bounds && placed.length > 0) {
-    layers.set(
-      'artwork',
-      merge(
-        placed.map((p) => p.artwork),
-        bounds,
-      ),
-    );
-    layers.set(
-      'whitePlate',
-      merge(
-        placed.map((p) => p.white),
-        bounds,
-      ),
-    );
+    if (rasterOptions.includeArtwork) {
+      layers.set(
+        'artwork',
+        merge(
+          placed.map((p) => p.artwork),
+          bounds,
+        ),
+      );
+    }
+    if (rasterOptions.includeWhitePlate) {
+      layers.set(
+        'whitePlate',
+        merge(
+          placed.map((p) => p.white),
+          bounds,
+        ),
+      );
+    }
   }
 
   if (profile.lineLayers) {
@@ -247,13 +227,14 @@ function buildPsd(layout: PsdDocumentLayout, sources: PsdSources, profile: PsdPr
 export async function generatePsdFiles(
   layouts: readonly PsdDocumentLayout[],
   sources: PsdSources,
+  rasterOptions: PsdRasterOptions,
   profile: PsdProfile = DEFAULT_PSD_PROFILE,
 ): Promise<PsdFile[]> {
   const { writePsd } = await import('ag-psd');
   return layouts.map((layout) => ({
     part: layout.part,
     bytes: new Uint8Array(
-      writePsd(buildPsd(layout, sources, profile), { generateThumbnail: true }),
+      writePsd(buildPsd(layout, sources, profile, rasterOptions), { generateThumbnail: true }),
     ),
   }));
 }

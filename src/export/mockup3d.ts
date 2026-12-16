@@ -23,8 +23,25 @@ import {
 
 /** 3D モックアップの出力サイズを調整するオプション。 */
 export interface Mockup3dOptions {
-  /** 出力画像の一辺（px）。既定 2048。 */
-  size?: number;
+  /** 出力画像の幅（px）。既定 2048。 */
+  width?: number;
+  /** 出力画像の高さ（px）。既定 2048。 */
+  height?: number;
+}
+
+/**
+ * 出力の縦横比に合わせた垂直画角（度）。
+ *
+ * 既定の視点（scene3d の cameraFrame）は「正方形の画面に被写体が収まる距離」で決めてある。
+ * 横長では垂直画角を据え置けば横が広がるだけで収まるが、縦長では水平画角が狭まって左右が
+ * 切れる。そこで縦長のときだけ、水平画角が正方形のときと同じになるよう垂直画角を広げる。
+ */
+function fittedFovDeg(aspect: number): number {
+  if (aspect >= 1) {
+    return CAMERA_FOV_DEG;
+  }
+  const half = (CAMERA_FOV_DEG * Math.PI) / 360;
+  return (Math.atan(Math.tan(half) / aspect) * 360) / Math.PI;
 }
 
 /**
@@ -42,7 +59,8 @@ export async function generateMockup3dPng(
   baseArtwork: ImageBitmap | null = null,
   options: Mockup3dOptions = {},
 ): Promise<string> {
-  const size = options.size ?? 2048;
+  const width = Math.max(1, Math.round(options.width ?? 2048));
+  const height = Math.max(1, Math.round(options.height ?? 2048));
   const isKeychain = result.keychain != null;
 
   // three は必要になったときだけ読み込む（dynamic import）。
@@ -75,7 +93,7 @@ export async function generateMockup3dPng(
     preserveDrawingBuffer: true,
   });
   renderer.setPixelRatio(1);
-  renderer.setSize(size, size);
+  renderer.setSize(width, height, false);
   renderer.setClearAlpha(0);
 
   const scene = new THREE.Scene();
@@ -85,7 +103,8 @@ export async function generateMockup3dPng(
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   pmrem.dispose();
 
-  const camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 1, 1, 20000);
+  const aspect = width / height;
+  const camera = new THREE.PerspectiveCamera(fittedFovDeg(aspect), aspect, 1, 20000);
   camera.position.set(...geometry.camera.position);
   camera.lookAt(...geometry.camera.target);
 
@@ -269,6 +288,9 @@ export async function generateMockup3dPng(
   }
   baseArtworkTexture?.dispose();
   renderer.dispose();
+  // プレビューで繰り返し生成するため、WebGL コンテキストを即座に手放す
+  // （ブラウザごとの同時コンテキスト数の上限に達すると古いものから失われる）。
+  renderer.forceContextLoss();
 
   return dataUrl;
 }

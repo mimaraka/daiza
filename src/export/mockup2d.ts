@@ -21,25 +21,28 @@ export interface Mockup2dOptions {
   outlineWidth?: number;
   /** 台座を描くか。既定 true。 */
   showBase?: boolean;
+  /** 落ち影を付けるか。既定 true（合成先で自前の影を付けたいときに外す）。 */
+  shadow?: boolean;
 }
 
 /**
- * 2D 広告用モックアップを PNG の data URL として生成する。
+ * 2D 広告用モックアップを canvas へ描く。
  *
- * 出力は α 保持の PNG（背景透明）。元画像の解像度をそのまま使うため、
- * 印刷用データとしても利用できる。
+ * 出力は α 保持（背景透明）。元画像の解像度をそのまま使うため、
+ * 印刷用データとしても利用できる（任意サイズへの縮尺は呼び出し側で行う）。
  */
-export function generateMockup2dPng(
+export function renderMockup2dCanvas(
   result: AnalysisResult,
   image: FigureImage,
   options: Mockup2dOptions = {},
-): string {
+): HTMLCanvasElement {
   const {
     padding = 40,
     shadowBlur = 28,
     shadowOffset = { x: 10, y: 16 },
     outlineWidth = 2,
     showBase = true,
+    shadow = true,
   } = options;
 
   const { mmPerPixel, contour, slot, base, keychain } = result;
@@ -116,13 +119,15 @@ export function generateMockup2dPng(
     silhouette.arc(hx, hy, holeRadiusPixel, 0, Math.PI * 2);
   }
 
-  ctx.save();
-  ctx.translate(shadowOffset.x, shadowOffset.y);
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
-  ctx.shadowBlur = shadowBlur;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.01)';
-  ctx.fill(silhouette, 'evenodd');
-  ctx.restore();
+  if (shadow) {
+    ctx.save();
+    ctx.translate(shadowOffset.x, shadowOffset.y);
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+    ctx.shadowBlur = shadowBlur;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.01)';
+    ctx.fill(silhouette, 'evenodd');
+    ctx.restore();
+  }
 
   // 台座：クリアアクリル風のグラデーション矩形。
   if (showBase && base && slot) {
@@ -176,7 +181,7 @@ export function generateMockup2dPng(
   ctx.stroke(platePath);
   ctx.restore();
 
-  return canvas.toDataURL('image/png');
+  return canvas;
 }
 
 function buildPath(path: Path2D, points: readonly Point[], offsetX: number, offsetY: number): void {

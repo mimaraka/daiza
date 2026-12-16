@@ -17,6 +17,12 @@ import type { PDFName as PDFNameObject } from 'pdf-lib';
 
 import { buildExportGeometry, EXPORT_COLORS, rectPathData, strokeWidthMm } from '@/export/geometry';
 import type { ExportGeometry, RectMm } from '@/export/geometry';
+import {
+  hasRasters,
+  type ExportPart,
+  type ExportRasters,
+  type RasterPair,
+} from '@/export/settings';
 import type { AnalysisResult, Point } from '@/model/types';
 import { closedCurvePathData, curvePathData, mapCurve } from '@/utils/curve';
 
@@ -29,17 +35,26 @@ export interface EmbeddedPng {
 }
 
 /**
- * Illustrator のレイヤー（＝PDF の OCG）定義。Illustrator は PDF を開くとき
+ * Illustrator のレイヤー（＝PDF の OCG）定義。並びは背面→前面。Illustrator は PDF を開くとき
  * Optional Content Group をレイヤーへ対応付けるため、加工用のカットラインと
- * 絵柄を別レイヤーに分け、片方だけ表示／ロックできるようにする。
+ * 白版・絵柄を別レイヤーに分け、片方だけ表示／ロックできるようにする。
  */
 const LAYERS = [
+  { key: 'whitePlate', name: '白版' },
   { key: 'artwork', name: '絵柄' },
   { key: 'base', name: '差込口・台座' },
   { key: 'cutline', name: 'カットライン' },
 ] as const;
 
 type LayerKey = (typeof LAYERS)[number]['key'];
+
+/** generateAi の切り替え。 */
+export interface AiExportOptions {
+  /** 書き出す範囲（台座を別ファイルにするとき figure / base）。既定は combined。 */
+  part?: ExportPart;
+  /** 埋め込む絵柄・白版の PNG。指定したものだけをそれぞれのレイヤーへ置く。 */
+  rasters?: ExportRasters<EmbeddedPng>;
+}
 
 /** #rrggbb を pdf-lib の rgb()（各成分 0〜1）へ。配色は SVG と共有する。 */
 function hexToRgbComponents(hex: string): [number, number, number] {
@@ -76,7 +91,7 @@ function fmtPt(value: number): string {
 }
 
 /**
- * 解析結果と絵柄 PNG（＋任意で台座の絵柄 PNG）から、Illustrator で開ける PDF（=.ai）の
+ * 解析結果（＋任意で絵柄・白版の PNG）から、Illustrator で開ける PDF（=.ai）の
  * バイト列を生成する。
  *
  * 出力はページ 1 枚。ページサイズは viewBox（余白込みの外接矩形）の実寸そのままなので、
@@ -84,13 +99,16 @@ function fmtPt(value: number): string {
  */
 export async function generateAi(
   result: AnalysisResult,
-  png: EmbeddedPng,
-  basePng?: EmbeddedPng,
+  options: AiExportOptions = {},
 ): Promise<Uint8Array> {
   const { PDFDocument, PDFHexString, PDFName, PDFOperator, PDFOperatorNames, rgb } =
     await import('pdf-lib');
 
-  const geometry: ExportGeometry = buildExportGeometry(result, { includeImage: true });
+  const rasters = options.rasters ?? {};
+  const geometry: ExportGeometry = buildExportGeometry(result, {
+    includeImage: hasRasters(rasters),
+    part: options.part ?? 'combined',
+  });
   const { viewBox } = geometry;
 
   const pageWidth = viewBox.width * MM_TO_PT;
@@ -104,8 +122,22 @@ export async function generateAi(
   // Resources() はページに何か描くまで生えないことがあるため normalize() で確定させる。
   page.node.normalize();
   const resources = page.node.Resources();
+  // 中身の無いレイヤーは作らない（台座だけのファイルにカットラインの空レイヤーを残さない）。
+  /** ラスタの組のうち、この範囲に配置先があるもの。 */
+  const placedRasters = (pair: RasterPair<EmbeddedPng> | undefined) =>
+    [
+      { png: pair?.figure, rect: geometry.image },
+      { png: pair?.base, rect: geometry.baseImage },
+    ].flatMap(({ png, rect }) => (png && rect ? [{ png, rect }] : []));
+  const present: Record<LayerKey, boolean> = {
+    whitePlate: placedRasters(rasters.whitePlate).length > 0,
+    artwork: placedRasters(rasters.artwork).length > 0,
+    base: geometry.base !== undefined || geometry.neck !== undefined,
+    cutline: geometry.contour.length > 0 || geometry.hole !== undefined,
+  };
+  const layers = LAYERS.filter((layer) => present[layer.key]);
   const layerNames = new Map<LayerKey, PDFNameObject>();
-  const layerRefs = LAYERS.map((layer, index) => {
+  const layerRefs = layers.map((layer, index) => {
     // レイヤー名は日本語なので、Latin-1 しか表せない PDF 文字列ではなく
     // UTF-16BE（BOM 付き）で書ける 16 進文字列にする。
     const ref = doc.context.register(
@@ -116,7 +148,7 @@ export async function generateAi(
   });
 
   const properties = doc.context.obj({});
-  LAYERS.forEach((layer, index) => {
+  layers.forEach((layer, index) => {
     const ref = layerRefs[index];
     const name = layerNames.get(layer.key);
     if (ref && name) {
@@ -161,60 +193,71 @@ export async function generateAi(
     });
   };
 
-  // 絵柄（最背面）。drawImage は PDF 座標（左下原点・Y 上向き）なので、mm の上端 Y を
-  // ページ高さから引いて「画像の下辺」の位置へ直す。
-  // 台座の絵柄（任意形状 PNG・印刷 ON）も同じ絵柄レイヤーへ、台座の上面図の位置に置く。
-  const embedded = await doc.embedPng(png.bytes);
-  const imageRect = rectToPt(geometry.image, viewBox);
-  const baseEmbedded = basePng && geometry.baseImage ? await doc.embedPng(basePng.bytes) : null;
-  const baseImageRect = geometry.baseImage ? rectToPt(geometry.baseImage, viewBox) : null;
-  inLayer('artwork', () => {
-    page.drawImage(embedded, {
-      x: imageRect.x,
-      y: pageHeight - (imageRect.y + imageRect.height),
-      width: imageRect.width,
-      height: imageRect.height,
-    });
-    if (baseEmbedded && baseImageRect) {
-      page.drawImage(baseEmbedded, {
-        x: baseImageRect.x,
-        y: pageHeight - (baseImageRect.y + baseImageRect.height),
-        width: baseImageRect.width,
-        height: baseImageRect.height,
-      });
+  // 白版 → 絵柄（最背面）。drawImage は PDF 座標（左下原点・Y 上向き）なので、mm の上端 Y を
+  // ページ高さから引いて「画像の下辺」の位置へ直す。台座の絵柄（任意形状 PNG・印刷 ON）も
+  // 同じレイヤーへ、台座の上面図の位置に置く。
+  const drawRasters = async (key: LayerKey, pair: RasterPair<EmbeddedPng> | undefined) => {
+    const embeds = await Promise.all(
+      placedRasters(pair).map(async ({ png, rect }) => ({
+        image: await doc.embedPng(png.bytes),
+        rect: rectToPt(rect, viewBox),
+      })),
+    );
+    if (embeds.length === 0) {
+      return;
     }
-  });
+    inLayer(key, () => {
+      for (const { image, rect } of embeds) {
+        page.drawImage(image, {
+          x: rect.x,
+          y: pageHeight - (rect.y + rect.height),
+          width: rect.width,
+          height: rect.height,
+        });
+      }
+    });
+  };
+  await drawRasters('whitePlate', rasters.whitePlate);
+  await drawRasters('artwork', rasters.artwork);
 
-  // baseFigure モード：差込口・台座を別レイヤーに出す。
-  const baseGeometry = geometry.base;
-  if (baseGeometry) {
+  // baseFigure モード：差込口・台座を別レイヤーに出す。台座を別ファイルにしたときは
+  // フィギュア側に差込口（首部・ツメ）、台座側に台座外形・スリットだけが残る。
+  if (present.base) {
     inLayer('base', () => {
-      const basePath = mapCurve(baseGeometry.curve, (p) => toPt(p, viewBox));
-      strokePath(curvePathData(basePath, fmtPt), EXPORT_COLORS.base);
-      strokePath(rectPathData(rectToPt(geometry.neck!, viewBox), fmtPt), EXPORT_COLORS.slot);
-      strokePath(rectPathData(rectToPt(geometry.tab!, viewBox), fmtPt), EXPORT_COLORS.slot);
-      strokePath(rectPathData(rectToPt(geometry.baseSlot!, viewBox), fmtPt), EXPORT_COLORS.slot);
+      if (geometry.base) {
+        const basePath = mapCurve(geometry.base.curve, (p) => toPt(p, viewBox));
+        strokePath(curvePathData(basePath, fmtPt), EXPORT_COLORS.base);
+      }
+      for (const rect of [geometry.neck, geometry.tab, geometry.baseSlot]) {
+        if (rect) {
+          strokePath(rectPathData(rectToPt(rect, viewBox), fmtPt), EXPORT_COLORS.slot);
+        }
+      }
     });
   }
 
   // カットライン（最前面）。曲線補完した点列をそのままベジェパスとして出す。
-  // keychain モードでは穴も同じレイヤーに出す。
-  inLayer('cutline', () => {
-    const contourPt = geometry.contour.map((p) => toPt(p, viewBox));
-    const sharpPt = geometry.sharpCorners.map((p) => toPt(p, viewBox));
-    strokePath(
-      closedCurvePathData(contourPt, fmtPt, { sharpCorners: sharpPt }),
-      EXPORT_COLORS.contour,
-    );
-    if (geometry.hole) {
-      const c = toPt(geometry.hole.center, viewBox);
-      const r = geometry.hole.radius * MM_TO_PT;
-      strokePath(
-        `M ${fmtPt(c.x + r)} ${fmtPt(c.y)} A ${fmtPt(r)} ${fmtPt(r)} 0 1 0 ${fmtPt(c.x - r)} ${fmtPt(c.y)} A ${fmtPt(r)} ${fmtPt(r)} 0 1 0 ${fmtPt(c.x + r)} ${fmtPt(c.y)} Z`,
-        'rgb(239, 68, 68)',
-      );
-    }
-  });
+  // keychain モードでは穴も同じレイヤーに出す。台座だけのファイルには無い。
+  if (present.cutline) {
+    inLayer('cutline', () => {
+      const contourPt = geometry.contour.map((p) => toPt(p, viewBox));
+      const sharpPt = geometry.sharpCorners.map((p) => toPt(p, viewBox));
+      if (contourPt.length > 0) {
+        strokePath(
+          closedCurvePathData(contourPt, fmtPt, { sharpCorners: sharpPt }),
+          EXPORT_COLORS.contour,
+        );
+      }
+      if (geometry.hole) {
+        const c = toPt(geometry.hole.center, viewBox);
+        const r = geometry.hole.radius * MM_TO_PT;
+        strokePath(
+          `M ${fmtPt(c.x + r)} ${fmtPt(c.y)} A ${fmtPt(r)} ${fmtPt(r)} 0 1 0 ${fmtPt(c.x - r)} ${fmtPt(c.y)} A ${fmtPt(r)} ${fmtPt(r)} 0 1 0 ${fmtPt(c.x + r)} ${fmtPt(c.y)} Z`,
+          EXPORT_COLORS.hole,
+        );
+      }
+    });
+  }
 
   return doc.save();
 }
