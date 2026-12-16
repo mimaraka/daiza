@@ -29,7 +29,7 @@ import {
 } from '@/utils/curve';
 
 /**
- * PSD の書き出しプロファイル。レイヤ名・パス名・白版の色など「入稿先ごとに変わり得る
+ * PSD の書き出しプロファイル。レイヤ名・パス名など「入稿先ごとに変わり得る
  * 体裁」をここへ集め、幾何（このモジュール）や描画（export/psd）から切り離す。
  * 印刷所ごとのテンプレートへ合わせるときは、プロファイルを足すだけで済むようにする。
  */
@@ -38,8 +38,6 @@ export interface PsdProfile {
   id: string;
   /** 各要素のレイヤ名。同じ名前でパスパネルの保存パスも作る。 */
   names: Record<PsdLayerKind, string>;
-  /** 白版レイヤを塗る色（#rrggbb）。 */
-  whitePlateColor: string;
   /** 線データ（カットライン等）を、保存パスに加えてラスタの線レイヤとしても描くか。 */
   lineLayers: boolean;
 }
@@ -61,8 +59,7 @@ export type PsdLayerKind = (typeof PSD_LAYER_ORDER)[number];
 export type PsdVectorKind = Exclude<PsdLayerKind, 'whitePlate' | 'artwork'>;
 
 /**
- * 既定プロファイル。白版は実物（白インク）と 3D プレビューにそろえて白で塗り、絵柄の下へ置く。
- * 線の色は SVG / .ai と同じ配色にする（どの成果物でも同じ要素が同じ色に見えるように）。
+ * 既定プロファイル。線の色は SVG / .ai と同じ配色にする（どの成果物でも同じ要素が同じ色に見えるように）。
  */
 export const DEFAULT_PSD_PROFILE: PsdProfile = {
   id: 'daiza',
@@ -75,7 +72,6 @@ export const DEFAULT_PSD_PROFILE: PsdProfile = {
     hole: 'キーホルダー穴',
     cutline: 'カットライン',
   },
-  whitePlateColor: '#ffffff',
   lineLayers: true,
 };
 
@@ -83,7 +79,7 @@ export const DEFAULT_PSD_PROFILE: PsdProfile = {
 const VECTOR_COLORS: Record<PsdVectorKind, string> = {
   cutline: EXPORT_COLORS.contour,
   slot: EXPORT_COLORS.slot,
-  hole: 'rgb(239, 68, 68)',
+  hole: EXPORT_COLORS.hole,
   baseOutline: EXPORT_COLORS.base,
   slit: EXPORT_COLORS.slot,
 };
@@ -136,6 +132,11 @@ export interface PsdLayoutOptions {
   separateBase: boolean;
   /** フィギュア画像の不透明判定しきい値（パラメータのアルファ閾値）。 */
   alphaThreshold: number;
+  /**
+   * 絵柄の配置（ラスタ）を含めるか。絵柄・白版のどちらも書き出さないときは false にし、
+   * キャンバスを線データだけの外接範囲で取る。
+   */
+  includeRasters: boolean;
 }
 
 /** 4 隅の矩形を辺が直線の閉曲線にする。 */
@@ -207,10 +208,14 @@ export function buildPsdLayouts(
     closedRoundedCorners(geometry.contour, { sharpCorners: geometry.sharpCorners }) ??
     closedPolylineCurve(geometry.contour);
 
-  const figure: PartMm = {
-    rasters: [{ source: 'figure', rect: geometry.image, alphaThreshold: options.alphaThreshold }],
-    vectors: [],
-  };
+  const figure: PartMm = { rasters: [], vectors: [] };
+  if (options.includeRasters && geometry.image) {
+    figure.rasters.push({
+      source: 'figure',
+      rect: geometry.image,
+      alphaThreshold: options.alphaThreshold,
+    });
+  }
   if (contourCurve) {
     figure.vectors.push({ kind: 'cutline', subpaths: [contourCurve] });
   }
@@ -229,7 +234,7 @@ export function buildPsdLayouts(
 
   const base: PartMm = { rasters: [], vectors: [] };
   const artwork = result.base?.footprint.artwork;
-  if (geometry.baseImage && artwork) {
+  if (options.includeRasters && geometry.baseImage && artwork) {
     base.rasters.push({
       source: 'baseArtwork',
       rect: geometry.baseImage,

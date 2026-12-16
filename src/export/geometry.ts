@@ -9,6 +9,7 @@
 // 座標系：解析と同じくピクセル左上原点・下方向 +Y を維持し、mmPerPixel で mm へ換算する。
 
 import { slotJunctionCorners } from '@/analysis/slot';
+import type { ExportPart } from '@/export/settings';
 import type { AnalysisResult, Point } from '@/model/types';
 import { mapCurve, type ClosedCurve } from '@/utils/curve';
 
@@ -29,6 +30,8 @@ export const EXPORT_COLORS = {
   slot: '#2563eb',
   /** 台座。 */
   base: '#16a34a',
+  /** キーホルダー穴。 */
+  hole: '#ef4444',
 } as const;
 
 /**
@@ -70,7 +73,10 @@ export interface BaseFootprintMm {
  * 座標変換を 1 箇所（buildExportGeometry）へ集約し、要素追加時の座標系ずれを防ぐ。
  */
 export interface ExportGeometry {
-  /** 外形（アクリル板本体＋首部＋ツメを一体化したカットライン）の頂点列（mm）。 */
+  /**
+   * 外形（アクリル板本体＋首部＋ツメを一体化したカットライン）の頂点列（mm）。
+   * 台座だけのファイル（part = base）では空。
+   */
   contour: readonly Point[];
   /**
    * 外形のうち曲線補完で丸めない頂点（差込部の肩＝首部とツメの接合部、mm）。
@@ -89,8 +95,11 @@ export interface ExportGeometry {
   baseSlot?: RectMm;
   /** キーホルダー穴（mm）。keychain のみ。 */
   hole?: { center: Point; radius: number };
-  /** 絵柄画像を実寸で置く矩形（mm）。画像は解析と同じ左上原点なので常に原点始まり。 */
-  image: RectMm;
+  /**
+   * 絵柄画像を実寸で置く矩形（mm）。画像は解析と同じ左上原点なので常に原点始まり。
+   * 台座だけのファイル（part = base）には無い。
+   */
+  image?: RectMm;
   /**
    * 台座の絵柄（任意形状 PNG・印刷 ON）を置く矩形（mm）。台座の上面図と同じ写像で置くので、
    * 台座 footprint の外形と絵柄の位置関係は解析・プレビューと一致する。baseFigure のみ。
@@ -108,6 +117,13 @@ export interface ExportGeometryOptions {
    * 一方で画像は透明余白を持ち得る）ため、含める時だけ外接に加える。
    */
   includeImage: boolean;
+  /**
+   * 書き出す範囲。figure はフィギュア（カットライン・差込部・穴・絵柄）だけ、base は台座
+   * （台座外形・スリット・台座の絵柄）だけを残し、外接範囲もその要素だけで取り直す。
+   * 台座の無いキーホルダーでは base を指定しないこと（呼び出し側が export/settings の
+   * exportParts で範囲を決める）。既定は combined。
+   */
+  part?: ExportPart;
 }
 
 /**
@@ -130,6 +146,9 @@ export function buildExportGeometry(
   options: ExportGeometryOptions,
 ): ExportGeometry {
   const { mmPerPixel, imageSize, contour } = result;
+  const part = options.part ?? 'combined';
+  const withFigure = part !== 'base';
+  const withBase = part !== 'figure';
 
   const toMm = (p: Point): Point => ({ x: p.x * mmPerPixel, y: p.y * mmPerPixel });
   const contourMm = contour.map(toMm);
@@ -215,24 +234,21 @@ export function buildExportGeometry(
     height: slot.tabDepthMm,
   };
 
-  const bounds = [
-    neckRect,
-    tabRect,
+  const figureBounds = [neckRect, tabRect, ...(options.includeImage ? [imageRect] : [])];
+  const baseBounds = [
     baseFootprint.bounds,
-    ...(options.includeImage ? [imageRect] : []),
     ...(options.includeImage && baseImageRect ? [baseImageRect] : []),
   ];
+  const bounds = [...(withFigure ? figureBounds : []), ...(withBase ? baseBounds : [])];
+  const figureContour = withFigure ? contourMm : [];
 
   return {
-    contour: contourMm,
-    sharpCorners: slotJunctionCorners(slot).map(toMm),
-    neck: neckRect,
-    tab: tabRect,
-    base: baseFootprint,
-    baseSlot: baseSlotRect,
-    image: imageRect,
-    ...(baseImageRect ? { baseImage: baseImageRect } : {}),
-    viewBox: computeViewBox(contourMm, bounds),
+    contour: figureContour,
+    sharpCorners: withFigure ? slotJunctionCorners(slot).map(toMm) : [],
+    ...(withFigure ? { neck: neckRect, tab: tabRect, image: imageRect } : {}),
+    ...(withBase ? { base: baseFootprint, baseSlot: baseSlotRect } : {}),
+    ...(withBase && baseImageRect ? { baseImage: baseImageRect } : {}),
+    viewBox: computeViewBox(figureContour, bounds),
   };
 }
 

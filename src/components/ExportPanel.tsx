@@ -1,55 +1,79 @@
 // エクスポート操作パネル。
 //
-// 解析結果を成果物（実寸座標系の SVG / Adobe Illustrator ドキュメント / Photoshop ドキュメント）として書き出す
-// 操作だけを持つ。解析結果があって初めて意味を持つ操作なので、右列の解析結果パネルの
-// 直下に置く。状態は保持せず、生成・ダウンロードは上位（App）に委ねる presentational
-// コンポーネント。
+// 解析結果を成果物として書き出す入口だけを置く。設定項目は形式ごとに増えていくため
+// 右列には並べず、「エクスポート」（SVG / .ai / .psd：加工・入稿用）と
+// 「モックアップ画像の書き出し」（広告用の透過 PNG）の 2 つのボタンから、それぞれの
+// 設定ダイアログを開く形にする。
+//
+// 設定はパネルが保持し、ダイアログを閉じても次に開いたときに引き継ぐ。生成・ダウンロードは
+// 上位（App）へ委ね、完了（Promise の解決）を待ってダイアログを閉じる。
 
-import { Box, Download, Image } from 'lucide-react';
+import { Download, Image } from 'lucide-react';
+import { useCallback, useState } from 'react';
 
+import { ExportDialog } from '@/components/ExportDialog';
+import { MockupDialog } from '@/components/MockupDialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Label } from '@/components/ui/label';
+import type { MockupImage } from '@/export/mockup';
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  DEFAULT_MOCKUP_SETTINGS,
+  type ExportSettings,
+  type MockupSettings,
+} from '@/export/settings';
 import { useTranslation } from '@/locales';
 
 export interface ExportPanelProps {
-  /** SVG エクスポートを要求する。結果が無い場合は未指定で無効化される。 */
-  onExportSvg?: () => void;
-  /** Illustrator（.ai）エクスポートを要求する。結果が無い場合は未指定で無効化される。 */
-  onExportAi?: () => void;
-  /** Photoshop（.psd）エクスポートを要求する。結果が無い場合は未指定で無効化される。 */
-  onExportPsd?: () => void;
-  /** 2D 広告用モックアップ PNG をエクスポートする。結果が無い場合は未指定で無効化される。 */
-  onExportMockup2d?: () => void;
-  /** 3D 広告用モックアップ PNG をエクスポートする。結果が無い場合は未指定で無効化される。 */
-  onExportMockup3d?: () => void;
-  /** SVG に絵柄画像を埋め込むか（.ai は常に埋め込むため対象外）。 */
-  embedImageInSvg: boolean;
-  onEmbedImageInSvgChange: (value: boolean) => void;
-  /** PSD で台座を別ファイルに分けるか。 */
-  separateBaseInPsd: boolean;
-  onSeparateBaseInPsdChange: (value: boolean) => void;
-  /** 台座がある（台座設計モード）か。無ければ「台座を別ファイル」は意味を持たないので無効化する。 */
+  /** 設定に従って SVG / .ai / .psd を書き出す。結果が無い場合は未指定で無効化される。 */
+  onExport?: (settings: ExportSettings) => Promise<void>;
+  /** 設定に従ってモックアップ PNG を書き出す。結果が無い場合は未指定で無効化される。 */
+  onExportMockup?: (settings: MockupSettings) => Promise<void>;
+  /** モックアップのプレビュー（長辺 maxEdge 以下に縮めた出力）を描く。結果が無い場合は未指定。 */
+  onRenderMockupPreview?: (settings: MockupSettings, maxEdge: number) => Promise<MockupImage>;
+  /** 台座がある（台座設計モード）か。台座に関わる設定の有効・無効を決める。 */
   hasBase: boolean;
-  /** 生成中。大きな画像では PNG 化に時間がかかるため、その間は操作を止める。 */
-  exporting?: boolean;
 }
 
+type DialogKind = 'export' | 'mockup';
+
 export function ExportPanel({
-  onExportSvg,
-  onExportAi,
-  onExportPsd,
-  onExportMockup2d,
-  onExportMockup3d,
-  embedImageInSvg,
-  onEmbedImageInSvgChange,
-  separateBaseInPsd,
-  onSeparateBaseInPsdChange,
+  onExport,
+  onExportMockup,
+  onRenderMockupPreview,
   hasBase,
-  exporting = false,
 }: ExportPanelProps) {
   const { t } = useTranslation();
+
+  const [exportSettings, setExportSettings] = useState(DEFAULT_EXPORT_SETTINGS);
+  const [mockupSettings, setMockupSettings] = useState(DEFAULT_MOCKUP_SETTINGS);
+  const [openDialog, setOpenDialog] = useState<DialogKind | null>(null);
+  // 大きな画像では PNG 化・PDF/PSD 生成に体感できる時間がかかる。生成中は操作を止め、
+  // 二重実行を防ぐ。
+  const [busy, setBusy] = useState(false);
+
+  const updateExportSettings = useCallback(
+    (patch: Partial<ExportSettings>) => setExportSettings((prev) => ({ ...prev, ...patch })),
+    [],
+  );
+  const updateMockupSettings = useCallback(
+    (patch: Partial<MockupSettings>) => setMockupSettings((prev) => ({ ...prev, ...patch })),
+    [],
+  );
+
+  /** 生成を実行し、終わったらダイアログを閉じる（失敗は上位がエラー表示へ畳む）。 */
+  const run = useCallback(async (task: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await task();
+      setOpenDialog(null);
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const handleOpenChange = (kind: DialogKind) => (open: boolean) =>
+    setOpenDialog(open ? kind : null);
 
   return (
     <Card>
@@ -57,90 +81,48 @@ export function ExportPanel({
         <CardTitle>{t('exportPanel.title')}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {/* SVG 生成（実寸座標系）は onExportSvg に委ねる。解析結果が無ければ無効。 */}
         <Button
           type="button"
           className="w-full"
-          disabled={!onExportSvg || exporting}
-          onClick={onExportSvg}
+          disabled={!onExport}
+          onClick={() => setOpenDialog('export')}
         >
           <Download />
-          {t('exportPanel.exportSvg')}
+          {t('exportPanel.openExport')}
         </Button>
-
-        {/* SVG は線データのみが既定。絵柄が要る場合だけ画像を埋め込む（ファイルは重くなる）。 */}
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="embed-image-in-svg"
-            checked={embedImageInSvg}
-            onCheckedChange={(checked) => onEmbedImageInSvgChange(checked === true)}
-            disabled={exporting}
-          />
-          <Label htmlFor="embed-image-in-svg" className="text-muted-foreground text-sm font-normal">
-            {t('exportPanel.embedImage')}
-          </Label>
-        </div>
-
-        {/* .ai は「絵柄付きのアウトライン」を得るための出力なので、画像を常に含める。 */}
         <Button
           type="button"
           variant="secondary"
           className="w-full"
-          disabled={!onExportAi || exporting}
-          onClick={onExportAi}
-        >
-          <Download />
-          {t('exportPanel.exportAi')}
-        </Button>
-
-        {/* .psd はフィギュアの入力画像の解像度で作るラスタ文書。線データは保存パスとして入る。 */}
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full"
-          disabled={!onExportPsd || exporting}
-          onClick={onExportPsd}
-        >
-          <Download />
-          {t('exportPanel.exportPsd')}
-        </Button>
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id="separate-base-in-psd"
-            checked={separateBaseInPsd}
-            onCheckedChange={(checked) => onSeparateBaseInPsdChange(checked === true)}
-            disabled={exporting || !hasBase}
-          />
-          <Label
-            htmlFor="separate-base-in-psd"
-            className="text-muted-foreground text-sm font-normal"
-          >
-            {t('exportPanel.separateBaseInPsd')}
-          </Label>
-        </div>
-
-        {/* 広告用モックアップ PNG（2D / 3D）。背景透過でそのまま合成できる。 */}
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full"
-          disabled={!onExportMockup2d || exporting}
-          onClick={onExportMockup2d}
+          disabled={!onExportMockup}
+          onClick={() => setOpenDialog('mockup')}
         >
           <Image />
-          {t('exportPanel.exportMockup2d')}
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full"
-          disabled={!onExportMockup3d || exporting}
-          onClick={onExportMockup3d}
-        >
-          <Box />
-          {t('exportPanel.exportMockup3d')}
+          {t('exportPanel.openMockup')}
         </Button>
       </CardContent>
+
+      <ExportDialog
+        open={openDialog === 'export'}
+        onOpenChange={handleOpenChange('export')}
+        settings={exportSettings}
+        onSettingsChange={updateExportSettings}
+        hasBase={hasBase}
+        busy={busy}
+        {...(onExport ? { onSubmit: () => void run(() => onExport(exportSettings)) } : {})}
+      />
+      <MockupDialog
+        open={openDialog === 'mockup'}
+        onOpenChange={handleOpenChange('mockup')}
+        settings={mockupSettings}
+        onSettingsChange={updateMockupSettings}
+        hasBase={hasBase}
+        busy={busy}
+        {...(onRenderMockupPreview ? { onRenderPreview: onRenderMockupPreview } : {})}
+        {...(onExportMockup
+          ? { onSubmit: () => void run(() => onExportMockup(mockupSettings)) }
+          : {})}
+      />
     </Card>
   );
 }

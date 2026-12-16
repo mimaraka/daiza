@@ -1,6 +1,6 @@
 // アプリのルート。左右2ペイン構成のレイアウトを組み、状態（useAppState）と
 // 各パネルを配線する。PNG 読み込み（TODO 4）・解析パイプライン（TODO 13）・
-// エクスポート（SVG / Adobe Illustrator）を配線済み。
+// エクスポート（SVG / Adobe Illustrator / Photoshop・モックアップ）を配線済み。
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 
@@ -13,13 +13,9 @@ import { LeftPanel } from '@/components/LeftPanel';
 import { PaneResizer } from '@/components/PaneResizer';
 import { Preview } from '@/components/Preview';
 import { ResultPanel } from '@/components/ResultPanel';
-import { generateAi } from '@/export/ai';
-import { generateMockup2dPng } from '@/export/mockup2d';
-import { generateMockup3dPng } from '@/export/mockup3d';
-import { generatePsdFiles } from '@/export/psd';
-import { buildPsdLayouts, type PsdDocumentLayout } from '@/export/psdLayout';
-import { bitmapToPngBytes, bitmapToPngDataUrl } from '@/export/raster';
-import { generateSvg } from '@/export/svg';
+import { generateExportFiles } from '@/export/files';
+import { renderMockup, type MockupSources } from '@/export/mockup';
+import type { ExportPart, ExportSettings, MockupSettings } from '@/export/settings';
 import { useAnalysis } from '@/hooks/useAnalysis';
 import { useAppState } from '@/hooks/useAppState';
 import { useTranslation } from '@/locales';
@@ -47,19 +43,13 @@ function downloadDataUrl(dataUrl: string, fileName: string): void {
   anchor.click();
 }
 
-/** 画像ファイル名（例 figure.png）から、指定拡張子のダウンロード名を導く。 */
-function exportFileName(imageFileName: string, extension: string): string {
-  const base = imageFileName.replace(/\.[^./\\]+$/, '');
-  return `${base || 'daiza'}.${extension}`;
-}
-
 /**
- * PSD のファイル名。1 枚に面付けしたときは画像名そのまま、台座を別ファイルに分けたときは
- * -figure / -base を付けて区別する。
+ * 画像ファイル名（例 figure.png）から成果物のダウンロード名を導く。1 枚に面付けしたときは
+ * 画像名そのまま、台座を別ファイルに分けたときは -figure / -base を付けて区別する。
  */
-function exportPsdFileName(imageFileName: string, part: PsdDocumentLayout['part']): string {
+function exportFileName(imageFileName: string, part: ExportPart, extension: string): string {
   const base = imageFileName.replace(/\.[^./\\]+$/, '') || 'daiza';
-  return part === 'combined' ? `${base}.psd` : `${base}-${part}.psd`;
+  return part === 'combined' ? `${base}.${extension}` : `${base}-${part}.${extension}`;
 }
 
 /** モックアップ PNG 用のファイル名（suffix: mockup2d / mockup3d など）。 */
@@ -175,150 +165,89 @@ function App() {
   // （「台座に絵柄を印刷する」が OFF・任意形状以外では存在しない）。
   const baseArtwork = state.baseShapeSource?.kind === 'png' ? state.baseShapeSource.bitmap : null;
 
-  // SVG は線データのみが既定。絵柄が要るときだけ画像を埋め込む（ファイルは重くなる）。
-  const [embedImageInSvg, setEmbedImageInSvg] = useState(false);
-  // PSD で台座を別ファイルに分けるか（既定は 1 枚に面付け）。
-  const [separateBaseInPsd, setSeparateBaseInPsd] = useState(false);
-  // .ai は PDF 生成と画像の PNG 化を伴い、大きな画像では体感できる時間がかかる。
-  // 生成中はボタンを止め、二重実行を防ぐ。
-  const [exporting, setExporting] = useState(false);
-
-  const handleExportSvg = useCallback(() => {
-    if (!result || !image) {
-      return;
-    }
-    try {
-      // 台座の絵柄は解析結果に配置があるときだけ埋め込む（無ければ data URL 化しない）。
-      const withBaseImage = baseArtwork && result.base?.footprint.artwork;
-      const svg = generateSvg(
-        result,
-        embedImageInSvg
-          ? {
-              imageHref: bitmapToPngDataUrl(image.bitmap),
-              ...(withBaseImage ? { baseImageHref: bitmapToPngDataUrl(baseArtwork) } : {}),
-            }
-          : {},
-      );
-      downloadBlob(
-        new Blob([svg], { type: 'image/svg+xml' }),
-        exportFileName(image.fileName, 'svg'),
-      );
-    } catch (cause) {
-      // エクスポート失敗でアプリを落とさず、エラー表示へ畳む（SPEC のエラーハンドリング）。
-      actions.failAnalysis(toUnexpectedError(cause));
-    }
-  }, [result, image, baseArtwork, embedImageInSvg, actions]);
-
-  // .ai は絵柄画像を必ず含む「絵柄付きアウトライン」。実体は PDF 互換のドキュメントで、
-  // pdf-lib を dynamic import するため生成が非同期になる。
-  const handleExportAi = useCallback(() => {
-    if (!result || !image) {
-      return;
-    }
-    setExporting(true);
-    void (async () => {
-      try {
-        const basePng =
-          baseArtwork && result.base?.footprint.artwork
-            ? { bytes: await bitmapToPngBytes(baseArtwork) }
-            : undefined;
-        const bytes = await generateAi(
-          result,
-          { bytes: await bitmapToPngBytes(image.bitmap) },
-          basePng,
-        );
-        downloadBlob(
-          // .ai の中身は PDF なので MIME も PDF とする（保存名の拡張子が .ai であることが本質）。
-          new Blob([bytes as BlobPart], { type: 'application/pdf' }),
-          exportFileName(image.fileName, 'ai'),
-        );
-      } catch (cause) {
-        actions.failAnalysis(toUnexpectedError(cause));
-      } finally {
-        setExporting(false);
+  // SVG / .ai / .psd の書き出し。含める内容（絵柄・白版・台座の分割）は形式に依らない
+  // 共通設定で、解釈は export/files に集約してある。pdf-lib / ag-psd を dynamic import し、
+  // 大きな画像では PNG 化・生成に時間がかかるため非同期で生成する。
+  const handleExport = useCallback(
+    async (settings: ExportSettings) => {
+      if (!result || !image) {
+        return;
       }
-    })();
-  }, [result, image, baseArtwork, actions]);
-
-  // PSD はフィギュアの入力画像の解像度で作るラスタ文書。カットライン等は保存パスとして埋め込む。
-  // ag-psd を dynamic import し、大きな画像では描画・圧縮に時間がかかるため非同期で生成する。
-  const handleExportPsd = useCallback(() => {
-    if (!result || !image) {
-      return;
-    }
-    setExporting(true);
-    void (async () => {
       try {
-        const layouts = buildPsdLayouts(result, {
-          separateBase: separateBaseInPsd,
-          alphaThreshold: parameters.alphaThreshold,
-        });
-        const files = await generatePsdFiles(layouts, {
-          figure: image.bitmap,
-          baseArtwork: baseArtwork,
-        });
+        const files = await generateExportFiles(
+          result,
+          {
+            figure: image.bitmap,
+            figureAlphaThreshold: parameters.alphaThreshold,
+            baseArtwork,
+          },
+          settings,
+        );
         for (const file of files) {
-          downloadBlob(
-            new Blob([file.bytes as BlobPart], { type: 'image/vnd.adobe.photoshop' }),
-            exportPsdFileName(image.fileName, file.part),
-          );
+          downloadBlob(file.blob, exportFileName(image.fileName, file.part, file.extension));
         }
       } catch (cause) {
+        // エクスポート失敗でアプリを落とさず、エラー表示へ畳む（SPEC のエラーハンドリング）。
         actions.failAnalysis(toUnexpectedError(cause));
-      } finally {
-        setExporting(false);
       }
-    })();
-  }, [result, image, baseArtwork, separateBaseInPsd, parameters.alphaThreshold, actions]);
+    },
+    [result, image, baseArtwork, parameters.alphaThreshold, actions],
+  );
 
-  // 2D 広告用モックアップ：前面図を商品写真風に仕上げた透過 PNG。
-  const handleExportMockup2d = useCallback(() => {
-    if (!result || !image) {
-      return;
-    }
-    try {
-      const dataUrl = generateMockup2dPng(result, image);
-      downloadDataUrl(dataUrl, exportMockupFileName(image.fileName, 'mockup2d'));
-    } catch (cause) {
-      actions.failAnalysis(toUnexpectedError(cause));
-    }
-  }, [result, image, actions]);
+  // 広告用モックアップ（2D：前面図を商品写真風に仕上げた透過 PNG／3D：既定の 3D 視点で
+  // 撮影した透過 PNG）。書き出しとダイアログのプレビューは同じ入力・同じ描画経路を通す。
+  const mockupSources = useMemo<MockupSources | null>(
+    () =>
+      result && image
+        ? {
+            result,
+            image,
+            alphaThreshold: parameters.alphaThreshold,
+            thicknessMm: parameters.thicknessMm,
+            showBackPlate: parameters.showBackPlate,
+            backImage: state.backImage,
+            baseArtwork,
+          }
+        : null,
+    [
+      result,
+      image,
+      parameters.alphaThreshold,
+      parameters.thicknessMm,
+      parameters.showBackPlate,
+      state.backImage,
+      baseArtwork,
+    ],
+  );
 
-  // 3D 広告用モックアップ：既定の 3D 視点で撮影した透過 PNG。
-  // three を dynamic import するため、生成中はボタンを止める。
-  const handleExportMockup3d = useCallback(() => {
-    if (!result || !image) {
-      return;
-    }
-    setExporting(true);
-    void (async () => {
+  const handleExportMockup = useCallback(
+    async (settings: MockupSettings) => {
+      if (!mockupSources) {
+        return;
+      }
       try {
-        const dataUrl = await generateMockup3dPng(
-          result,
-          image,
-          parameters.alphaThreshold,
-          parameters.thicknessMm,
-          parameters.showBackPlate,
-          state.backImage,
-          baseArtwork,
+        const { dataUrl } = await renderMockup(mockupSources, settings);
+        downloadDataUrl(
+          dataUrl,
+          exportMockupFileName(mockupSources.image.fileName, `mockup${settings.kind}`),
         );
-        downloadDataUrl(dataUrl, exportMockupFileName(image.fileName, 'mockup3d'));
       } catch (cause) {
         actions.failAnalysis(toUnexpectedError(cause));
-      } finally {
-        setExporting(false);
       }
-    })();
-  }, [
-    result,
-    image,
-    parameters.alphaThreshold,
-    parameters.thicknessMm,
-    parameters.showBackPlate,
-    state.backImage,
-    baseArtwork,
-    actions,
-  ]);
+    },
+    [mockupSources, actions],
+  );
+
+  // プレビューの失敗はダイアログ内で示すだけにする（書き出しではないので解析エラーへ畳まない）。
+  const handleRenderMockupPreview = useCallback(
+    (settings: MockupSettings, maxEdge: number) => {
+      if (!mockupSources) {
+        return Promise.reject(new Error('no analysis result'));
+      }
+      return renderMockup(mockupSources, settings, maxEdge);
+    },
+    [mockupSources],
+  );
 
   return (
     <div className="bg-background flex h-svh flex-col">
@@ -403,19 +332,12 @@ function App() {
           {/* 結果がある時だけ各 onExport を渡し、無ければ prop 自体を省いてボタンを無効化する
               （exactOptionalPropertyTypes 下では undefined の明示代入を避け、条件スプレッドで出し分ける）。 */}
           <ExportPanel
-            embedImageInSvg={embedImageInSvg}
-            onEmbedImageInSvgChange={setEmbedImageInSvg}
-            separateBaseInPsd={separateBaseInPsd}
-            onSeparateBaseInPsdChange={setSeparateBaseInPsd}
             hasBase={parameters.designMode === 'baseFigure'}
-            exporting={exporting}
             {...(result
               ? {
-                  onExportSvg: handleExportSvg,
-                  onExportAi: handleExportAi,
-                  onExportPsd: handleExportPsd,
-                  onExportMockup2d: handleExportMockup2d,
-                  onExportMockup3d: handleExportMockup3d,
+                  onExport: handleExport,
+                  onExportMockup: handleExportMockup,
+                  onRenderMockupPreview: handleRenderMockupPreview,
                 }
               : {})}
           />

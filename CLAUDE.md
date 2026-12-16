@@ -26,6 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 幾何計算：`polygon-clipping`（union / simplify）。EDT・輪郭追跡・平滑化・曲線補完は自前実装（`analysis/`・`utils/curve`）
 - `.ai` エクスポート：`pdf-lib`（PDFを生成して `.ai` として書き出す。これも dynamic import）
 - `.psd` エクスポート：`ag-psd`（dynamic import）。解像度はフィギュア入力画像に合わせ（リサンプルなし）、線データは保存パスとして埋め込む。レイヤ名等の体裁は `export/psdLayout` の `PsdProfile` に集約（印刷所別フォーマットへの拡張口）
+- エクスポート設定：SVG / .ai / .psd は**共通設定**（`export/settings` の `ExportSettings`：絵柄・白版・白版の色・台座の分割）で中身を決め、解釈は `export/files` に集約する。UI は右パネルの2ボタン（エクスポート／モックアップ）からモーダル（`ExportDialog` / `MockupDialog`）を開く
 
 SPECが「利用可」とする `gl-matrix` / `martinez-polygon-clipping` は使っていない。
 
@@ -55,7 +56,8 @@ src/
                   （imageLoader / baseShapeSource だけは入力の受け口として DOM に依存）
   render/         overlay, simulation, ruler, scene3d, topView … 描画モデル（純粋）
                   texture3d                                   … 絵柄／白版・床タイルのテクスチャ（DOM 依存）
-  export/         geometry, svg, ai, raster                   … 実寸(mm)座標系でSVG / Illustrator(.ai)生成
+  export/         settings（純粋。共通設定・分割範囲）, files（設定→成果物ファイル）
+                  geometry, svg, ai, raster                   … 実寸(mm)座標系でSVG / Illustrator(.ai)生成
                   psdLayout（純粋）, psd（canvas + ag-psd）     … Photoshop(.psd)生成
   model/          state.ts（reducer）, types.ts, errors.ts, pixelStore.ts
   hooks/          useAnalysis（解析パイプラインの駆動）, useAppState, useViewport
